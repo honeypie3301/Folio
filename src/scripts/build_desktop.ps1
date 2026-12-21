@@ -91,6 +91,7 @@ try {
     Write-Host 'Folio.exe is currently running — saved updated build to Folio-new.exe.' -ForegroundColor Yellow
   }
 
+  try { Start-Process -FilePath 'ie4uinit.exe' -ArgumentList '-show' -WindowStyle Hidden -ErrorAction SilentlyContinue } catch {}
   Write-Host ''
   Write-Host "Built: $targetExe" -ForegroundColor Green
   Write-Host 'Launching Folio ...' -ForegroundColor Gray

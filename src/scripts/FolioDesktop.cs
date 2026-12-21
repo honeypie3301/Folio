@@ -7,6 +7,7 @@ using System.IO.Compression;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -25,6 +26,98 @@ namespace FolioDesktop
     internal static class Program
     {
         private static readonly Dictionary<string, byte[]> Assets = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+        private const int WM_SETICON = 0x0080;
+        private static readonly IntPtr ICON_SMALL = new IntPtr(0);
+        private static readonly IntPtr ICON_BIG = new IntPtr(1);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern uint PrivateExtractIcons(
+            string lpszFile,
+            int nIconIndex,
+            int cxIcon,
+            int cyIcon,
+            out IntPtr phicon,
+            out uint piconid,
+            uint nIcons,
+            uint flags
+        );
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool DestroyIcon(IntPtr hIcon);
+
+        [DllImport("user32.dll")]
+        private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+        private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+
+        private static void ApplyExeIconToWindow(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            try
+            {
+                uint iconId;
+                IntPtr hBig = IntPtr.Zero;
+                IntPtr hSmall = IntPtr.Zero;
+                if (PrivateExtractIcons(Application.ExecutablePath, 0, 256, 256, out hBig, out iconId, 1, 0) > 0 && hBig != IntPtr.Zero)
+                {
+                    SendMessage(hwnd, WM_SETICON, ICON_BIG, hBig);
+                }
+                if (PrivateExtractIcons(Application.ExecutablePath, 0, 32, 32, out hSmall, out iconId, 1, 0) > 0 && hSmall != IntPtr.Zero)
+                {
+                    SendMessage(hwnd, WM_SETICON, ICON_SMALL, hSmall);
+                }
+            }
+            catch { }
+        }
+
+        private static void ApplyIconToBrowserWindow(Process browserProc)
+        {
+            try
+            {
+                int targetPid = browserProc.Id;
+                for (int attempt = 0; attempt < 30; attempt++)
+                {
+                    if (browserProc.HasExited) return;
+                    bool applied = false;
+                    EnumWindows(delegate(IntPtr hwnd, IntPtr lParam)
+                    {
+                        if (!IsWindowVisible(hwnd)) return true;
+                        uint pid;
+                        GetWindowThreadProcessId(hwnd, out pid);
+                        StringBuilder cls = new StringBuilder(64);
+                        GetClassName(hwnd, cls, cls.Capacity);
+                        if (!string.Equals(cls.ToString(), "Chrome_WidgetWin_1", StringComparison.Ordinal)) return true;
+                        StringBuilder title = new StringBuilder(256);
+                        GetWindowText(hwnd, title, title.Capacity);
+                        string t = title.ToString();
+                        if ((int)pid == targetPid || t.StartsWith("Folio", StringComparison.Ordinal))
+                        {
+                            ApplyExeIconToWindow(hwnd);
+                            applied = true;
+                        }
+                        return true;
+                    }, IntPtr.Zero);
+                    if (applied && attempt >= 10) return;
+                    Thread.Sleep(200);
+                }
+            }
+            catch { }
+        }
         private static readonly string SessionToken = Guid.NewGuid().ToString("N");
         private static TcpListener _listener;
         private static volatile bool _running;
@@ -100,6 +193,13 @@ namespace FolioDesktop
                     Process proc = Process.Start(psi);
                     if (proc != null)
                     {
+                        Thread iconThread = new Thread(delegate()
+                        {
+                            ApplyIconToBrowserWindow(proc);
+                        });
+                        iconThread.IsBackground = true;
+                        iconThread.Start();
+
                         proc.WaitForExit();
                         TimeSpan elapsed = DateTime.UtcNow - started;
                         if (elapsed.TotalMilliseconds >= 2500)
@@ -348,11 +448,12 @@ namespace FolioDesktop
                         return;
                     }
 
-                    bool isImmutable = assetKey.StartsWith("assets/", StringComparison.OrdinalIgnoreCase)
-                        || assetKey.StartsWith("favicon.", StringComparison.OrdinalIgnoreCase);
+                    bool isImmutable = assetKey.StartsWith("assets/", StringComparison.OrdinalIgnoreCase);
+                    bool isFavicon = assetKey.StartsWith("favicon.", StringComparison.OrdinalIgnoreCase);
                     string mime = GetMimeType(assetKey);
                     bool compressAsset = clientAcceptsGzip && (mime.StartsWith("application/javascript") || mime.StartsWith("text/css") || mime.StartsWith("image/svg+xml"));
-                    SendResponse(stream, 200, "OK", mime, payload, isImmutable ? "public, max-age=31536000, immutable" : "no-store", compressAsset);
+                    string cacheHeader = isImmutable ? "public, max-age=31536000, immutable" : (isFavicon ? "no-cache" : "no-store");
+                    SendResponse(stream, 200, "OK", mime, payload, cacheHeader, compressAsset);
                 }
                 catch { }
             }
@@ -1162,6 +1263,56 @@ namespace FolioDesktop
 
     internal sealed class HostForm : Form
     {
+        private const int WM_SETICON = 0x0080;
+        private static readonly IntPtr ICON_SMALL = new IntPtr(0);
+        private static readonly IntPtr ICON_BIG = new IntPtr(1);
+        private IntPtr _bigIconHandle = IntPtr.Zero;
+        private IntPtr _smallIconHandle = IntPtr.Zero;
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern uint PrivateExtractIcons(
+            string lpszFile,
+            int nIconIndex,
+            int cxIcon,
+            int cyIcon,
+            out IntPtr phicon,
+            out uint piconid,
+            uint nIcons,
+            uint flags
+        );
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool DestroyIcon(IntPtr hIcon);
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            try
+            {
+                uint iconId;
+                if (_bigIconHandle == IntPtr.Zero)
+                {
+                    PrivateExtractIcons(Application.ExecutablePath, 0, 256, 256, out _bigIconHandle, out iconId, 1, 0);
+                }
+                if (_smallIconHandle == IntPtr.Zero)
+                {
+                    PrivateExtractIcons(Application.ExecutablePath, 0, 32, 32, out _smallIconHandle, out iconId, 1, 0);
+                }
+                if (_bigIconHandle != IntPtr.Zero)
+                {
+                    SendMessage(Handle, WM_SETICON, ICON_BIG, _bigIconHandle);
+                }
+                if (_smallIconHandle != IntPtr.Zero)
+                {
+                    SendMessage(Handle, WM_SETICON, ICON_SMALL, _smallIconHandle);
+                }
+            }
+            catch { }
+        }
+
         public HostForm(string browserName, string appUrl)
         {
             Text = "Folio";
@@ -1174,9 +1325,24 @@ namespace FolioDesktop
 
             try
             {
-                Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                uint iconId;
+                if (PrivateExtractIcons(Application.ExecutablePath, 0, 256, 256, out _bigIconHandle, out iconId, 1, 0) > 0 && _bigIconHandle != IntPtr.Zero)
+                {
+                    SendMessage(Handle, WM_SETICON, ICON_BIG, _bigIconHandle);
+                }
+                if (PrivateExtractIcons(Application.ExecutablePath, 0, 32, 32, out _smallIconHandle, out iconId, 1, 0) > 0 && _smallIconHandle != IntPtr.Zero)
+                {
+                    SendMessage(Handle, WM_SETICON, ICON_SMALL, _smallIconHandle);
+                }
+                if (_bigIconHandle == IntPtr.Zero)
+                {
+                    Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                }
             }
-            catch { }
+            catch
+            {
+                try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+            }
 
             Label title = new Label();
             title.Text = "Folio";
@@ -1232,6 +1398,21 @@ namespace FolioDesktop
                 Close();
             };
             Controls.Add(quitBtn);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (_bigIconHandle != IntPtr.Zero)
+            {
+                DestroyIcon(_bigIconHandle);
+                _bigIconHandle = IntPtr.Zero;
+            }
+            if (_smallIconHandle != IntPtr.Zero)
+            {
+                DestroyIcon(_smallIconHandle);
+                _smallIconHandle = IntPtr.Zero;
+            }
+            base.Dispose(disposing);
         }
     }
 }
