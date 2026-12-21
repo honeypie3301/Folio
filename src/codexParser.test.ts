@@ -1,0 +1,190 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  formatSessionMarkdown,
+  parseCodexFiles,
+  parseSessionIndex,
+  sanitizeFilename,
+} from './codexParser';
+
+test('parseSessionIndex extracts valid thread titles and ignores blank/malformed lines', () => {
+  const raw = [
+    '{"id":"sess-1","thread_name":"Refactor auth middleware","updated_at":"2026-12-10T10:00:00Z"}',
+    '{not valid json',
+    '',
+    '{"id":"sess-2","thread_name":"Debug Windows PDF export"}',
+  ].join('\n');
+
+  const map = parseSessionIndex(raw);
+  assert.equal(map.size, 2);
+  assert.equal(map.get('sess-1')?.thread_name, 'Refactor auth middleware');
+  assert.equal(map.get('sess-2')?.thread_name, 'Debug Windows PDF export');
+});
+
+test('parseCodexFiles groups multi-file sessions, ignores response_item prompts, and sorts chronologically', () => {
+  const indexContent = JSON.stringify({
+    id: 'abc-123',
+    thread_name: 'Multi-file parser migration',
+    updated_at: '2026-12-15T14:30:00Z',
+  });
+
+  const part2 = [
+    JSON.stringify({
+      type: 'session_meta',
+      timestamp: '2026-12-15T14:00:00Z',
+      payload: {
+        session_id: 'abc-123',
+        cwd: 'C:\\dev\\transcript',
+        cli_version: '0.28.0',
+        source: { cli: {} },
+      },
+    }),
+    JSON.stringify({
+      type: 'response_item',
+      timestamp: '2026-12-15T14:01:00Z',
+      payload: {
+        role: 'developer',
+        content: [{ type: 'input_text', text: '<environment_context>AGENTS.md</environment_context>' }],
+      },
+    }),
+    JSON.stringify({
+      type: 'event_msg',
+      timestamp: '2026-12-15T14:10:00Z',
+      payload: {
+        type: 'item_completed',
+        item: {
+          id: 'm2',
+          type: 'AgentMessage',
+          content: [{ type: 'text', text: 'Done migrating parser.' }],
+        },
+      },
+    }),
+  ].join('\n');
+
+  const part1 = [
+    JSON.stringify({
+      type: 'session_meta',
+      timestamp: '2026-12-15T13:55:00Z',
+      payload: {
+        session_id: 'abc-123',
+        cwd: 'C:\\dev\\transcript',
+        cli_version: '0.28.0',
+      },
+    }),
+    JSON.stringify({
+      type: 'event_msg',
+      timestamp: '2026-12-15T13:56:00Z',
+      payload: {
+        type: 'item_completed',
+        item: {
+          id: 'm1',
+          type: 'UserMessage',
+          content: [
+            { type: 'text', text: 'Migrate the parser module.' },
+            { type: 'local_image', path: 'C:\\tmp\\diagram.png' },
+          ],
+        },
+      },
+    }),
+    // Duplicate message that should be deduplicated
+    JSON.stringify({
+      type: 'event_msg',
+      timestamp: '2026-12-15T14:10:00Z',
+      payload: {
+        type: 'item_completed',
+        item: {
+          id: 'm2',
+          type: 'AgentMessage',
+          content: [{ type: 'text', text: 'Done migrating parser.' }],
+        },
+      },
+    }),
+  ].join('\n');
+
+  const subagentFile = [
+    JSON.stringify({
+      type: 'session_meta',
+      timestamp: '2026-12-15T14:20:00Z',
+      payload: {
+        session_id: 'guard-999',
+        cwd: 'C:\\dev\\transcript',
+        source: { subagent: 'guardian' },
+      },
+    }),
+    JSON.stringify({
+      type: 'event_msg',
+      timestamp: '2026-12-15T14:21:00Z',
+      payload: {
+        type: 'item_completed',
+        item: {
+          id: 'g1',
+          type: 'AgentMessage',
+          content: [{ type: 'text', text: 'Review approved.' }],
+        },
+      },
+    }),
+  ].join('\n');
+
+  const result = parseCodexFiles([
+    { name: 'session_index.jsonl', relativePath: 'session_index.jsonl', content: indexContent },
+    { name: 'rollout-2.jsonl', relativePath: 'sessions/2026/rollout-2.jsonl', content: part2 },
+    { name: 'rollout-1.jsonl', relativePath: 'sessions/2026/rollout-1.jsonl', content: part1 },
+    { name: 'guardian.jsonl', relativePath: 'sessions/2026/guardian.jsonl', content: subagentFile },
+  ]);
+
+  assert.equal(result.hasIndex, true);
+  assert.equal(result.sessions.length, 2);
+  assert.equal(result.subagentCount, 1);
+
+  const main = result.sessions.find((s) => s.id === 'abc-123');
+  assert.ok(main);
+  assert.equal(main.title, 'Multi-file parser migration');
+  assert.equal(main.isSubagent, false);
+  assert.equal(main.messages.length, 2);
+  assert.equal(main.messages[0].role, 'user');
+  assert.equal(main.messages[0].partNumber, 1);
+  assert.equal(main.messages[0].images.length, 1);
+  assert.equal(main.messages[0].images[0].name, 'diagram.png');
+  assert.equal(main.messages[1].role, 'assistant');
+  assert.equal(main.messages[1].partNumber, 2);
+  assert.equal(main.sourceFiles.length, 2);
+
+  const guard = result.sessions.find((s) => s.id === 'guard-999');
+  assert.ok(guard);
+  assert.equal(guard.isSubagent, true);
+  assert.equal(guard.sourceLabel, 'subagent:guardian');
+
+  const md = formatSessionMarkdown(main);
+  assert.ok(md.includes('# Multi-file parser migration'));
+  assert.ok(md.includes('[Attached image: diagram.png]'));
+  assert.ok(!md.includes('AGENTS.md'));
+});
+
+test('parseCodexFiles handles standalone jsonl without session_meta and sanitizes filenames', () => {
+  const raw = JSON.stringify({
+    type: 'event_msg',
+    timestamp: '2026-12-16T08:00:00Z',
+    payload: {
+      type: 'item_completed',
+      item: {
+        type: 'UserMessage',
+        content: [{ type: 'text', text: 'Quick standalone question?' }],
+      },
+    },
+  });
+
+  const parsed = parseCodexFiles([
+    {
+      name: 'rollout-12345678-1234-1234-1234-123456789abc.jsonl',
+      relativePath: 'rollout-12345678-1234-1234-1234-123456789abc.jsonl',
+      content: `${raw}\nnot-json`,
+    },
+  ]);
+
+  assert.equal(parsed.sessions.length, 1);
+  assert.equal(parsed.sessions[0].id, '12345678-1234-1234-1234-123456789abc');
+  assert.equal(parsed.sessions[0].title, 'Quick standalone question?');
+  assert.equal(parsed.ignoredLines, 1);
+
+  assert.equal(sanitizeFilename('API / Auth: v2?'), 'API-Auth-v2');
+});

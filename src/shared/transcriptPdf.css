@@ -1,0 +1,315 @@
+@page {
+  margin: 14mm 14mm 16mm 14mm;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  font-family: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #111111;
+  background: #ffffff;
+  margin: 0;
+  padding: 24px;
+  font-size: 9.5pt;
+  line-height: 1.55;
+}
+
+.doc-sheet {
+  max-width: 816px;
+  margin: 0 auto;
+}
+
+.doc-header {
+  border-bottom: 1px solid #d4d4d4;
+  padding-bottom: 12px;
+  margin-bottom: 16px;
+}
+
+h1.doc-title {
+  font-size: 18pt;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  margin: 0 0 8px 0;
+  color: #0a0a0a;
+  line-height: 1.25;
+}
+
+.meta {
+  font-family: "Geist Mono", Consolas, ui-monospace, monospace;
+  font-size: 7.8pt;
+  color: #525252;
+  line-height: 1.55;
+}
+
+.meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+
+.meta strong {
+  color: #262626;
+}
+
+.part {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 18px 0 12px 0;
+}
+
+.part::before,
+.part::after {
+  content: "";
+  flex: 1;
+  border-top: 1px dashed #cfcfcf;
+}
+
+.part span {
+  font-family: "Geist Mono", Consolas, ui-monospace, monospace;
+  font-size: 7.4pt;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #737373;
+}
+
+.msg {
+  border: 1px solid #d4d4d4;
+  background: #ffffff;
+  margin-bottom: 12px;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.msg.allow-break {
+  break-inside: auto;
+  page-break-inside: auto;
+}
+
+.msg-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  font-size: 8pt;
+  border-bottom: 1px solid #e5e5e5;
+}
+
+.head-user {
+  background: #eff6ff;
+  border-bottom-color: #bfdbfe;
+}
+
+.head-codex {
+  background: #ecfdf5;
+  border-bottom-color: #a7f3d0;
+}
+
+.role-user {
+  font-weight: 600;
+  color: #1d4ed8;
+}
+
+.role-codex {
+  font-weight: 600;
+  color: #047857;
+}
+
+.ts {
+  font-family: "Geist Mono", Consolas, ui-monospace, monospace;
+  font-size: 7.6pt;
+  color: #525252;
+}
+
+.msg-body {
+  padding: 10px 14px;
+  overflow-wrap: anywhere;
+}
+
+.msg-body h1,
+.msg-body h2 {
+  font-size: 11.5pt;
+  font-weight: 600;
+  margin: 14px 0 6px 0;
+  color: #0a0a0a;
+}
+
+.msg-body h3 {
+  font-size: 10.2pt;
+  font-weight: 600;
+  margin: 12px 0 5px 0;
+  color: #0a0a0a;
+}
+
+.msg-body h4,
+.msg-body h5,
+.msg-body h6 {
+  font-size: 9.5pt;
+  font-weight: 600;
+  margin: 10px 0 4px 0;
+  color: #171717;
+}
+
+.msg-body p {
+  margin: 6px 0;
+  white-space: pre-wrap;
+}
+
+.msg-body ul,
+.msg-body ol {
+  margin: 6px 0;
+  padding-left: 20px;
+}
+
+.msg-body li {
+  margin: 2px 0;
+}
+
+.code-wrap {
+  border: 1px solid #d4d4d4;
+  background: #fafafa;
+  margin: 8px 0;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.code-lang {
+  font-family: "Geist Mono", Consolas, ui-monospace, monospace;
+  font-size: 7.2pt;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: #737373;
+  background: #f3f4f6;
+  border-bottom: 1px solid #e5e5e5;
+  padding: 3px 8px;
+}
+
+pre {
+  margin: 0;
+  padding: 9px 10px;
+  background: #fafafa;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  font-family: "Geist Mono", Consolas, ui-monospace, monospace;
+  font-size: 8.2pt;
+  line-height: 1.5;
+  color: #171717;
+}
+
+code {
+  font-family: "Geist Mono", Consolas, ui-monospace, monospace;
+  font-size: 8.4pt;
+  background: #f4f4f5;
+  border: 1px solid #e4e4e7;
+  padding: 0.5px 4px;
+  overflow-wrap: anywhere;
+}
+
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: inherit;
+}
+
+.table-wrap {
+  overflow-x: auto;
+  margin: 8px 0;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 8.5pt;
+}
+
+th,
+td {
+  border: 1px solid #d4d4d4;
+  padding: 5px 8px;
+  text-align: left;
+  vertical-align: top;
+}
+
+th {
+  background: #f4f4f5;
+  font-weight: 600;
+}
+
+tr:nth-child(even) td {
+  background: #fafafa;
+}
+
+blockquote {
+  border: 1px solid #e5e5e5;
+  background: #fafafa;
+  margin: 8px 0;
+  padding: 6px 12px;
+  color: #404040;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+hr {
+  border: none;
+  border-top: 1px solid #d4d4d4;
+  margin: 12px 0;
+}
+
+.img-note {
+  font-family: "Geist Mono", Consolas, ui-monospace, monospace;
+  font-size: 8pt;
+  border: 1px solid #d4d4d4;
+  padding: 5px 9px;
+  margin-bottom: 8px;
+  background: #fafafa;
+  color: #404040;
+}
+
+.img-fig {
+  margin: 8px 0;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.img-fig img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border: 1px solid #e5e5e5;
+}
+
+.img-fig figcaption {
+  margin-top: 4px;
+  text-align: center;
+  font-family: "Geist Mono", Consolas, ui-monospace, monospace;
+  font-size: 7.5pt;
+  color: #737373;
+}
+
+a {
+  color: #1d4ed8;
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+}
+
+@media print {
+  body {
+    padding: 0;
+  }
+
+  .doc-sheet {
+    max-width: none;
+  }
+
+  a {
+    color: #111111;
+  }
+}

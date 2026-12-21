@@ -1,2 +1,4 @@
-# Auto detect text files and perform LF normalization
 * text=auto
+*.bat text eol=crlf
+/codex_pdf.bat linguist-generated
+/src/generated/codex_pdf.bat linguist-generated

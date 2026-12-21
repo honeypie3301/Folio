@@ -1,0 +1,199 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    min-height: 100%;
+    background-color: #000000;
+    color: #ffffff;
+    font-family: "Geist", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  }
+
+  *,
+  *::before,
+  *::after {
+    border-radius: 0px;
+  }
+
+  ::selection {
+    background-color: #ffffff;
+    color: #000000;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible {
+    outline: 1px solid #ffffff;
+    outline-offset: 2px;
+  }
+}
+
+.font-editorial {
+  font-family: "Times New Roman", Times, Georgia, serif;
+}
+
+.font-mono {
+  font-family: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.bg-quota-pattern {
+  background-image:
+    repeating-linear-gradient(
+      to bottom,
+      rgba(255, 255, 255, 0.048) 0px,
+      rgba(255, 255, 255, 0.048) 1px,
+      transparent 1px,
+      transparent 28px
+    ),
+    repeating-linear-gradient(
+      to right,
+      rgba(255, 255, 255, 0.024) 0px,
+      rgba(255, 255, 255, 0.024) 1px,
+      transparent 1px,
+      transparent 180px
+    );
+  -webkit-mask-image: radial-gradient(
+    ellipse 78% 72% at 50% 50%,
+    rgba(0, 0, 0, 0.95) 0%,
+    rgba(0, 0, 0, 0.45) 62%,
+    transparent 100%
+  );
+  mask-image: radial-gradient(
+    ellipse 78% 72% at 50% 50%,
+    rgba(0, 0, 0, 0.95) 0%,
+    rgba(0, 0, 0, 0.45) 62%,
+    transparent 100%
+  );
+}
+
+@keyframes fadeInRise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-title-in {
+  animation: fadeInRise 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-cta-in {
+  animation: fadeInRise 380ms cubic-bezier(0.16, 1, 0.3, 1) 110ms both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-title-in,
+  .animate-cta-in {
+    animation: none;
+  }
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #262626 #000000;
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: #000000;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: #262626;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: #404040;
+}
+
+.paper-scrollbar {
+  scrollbar-color: #c8c8c8 #0a0a0a;
+}
+
+.paper-scrollbar::-webkit-scrollbar-track {
+  background: #0a0a0a;
+}
+
+.paper-scrollbar::-webkit-scrollbar-thumb {
+  background: #333333;
+}
+
+.print-only-sheet {
+  display: none;
+}
+
+@media print {
+  @page {
+    margin: 14mm 14mm 16mm 14mm;
+  }
+
+  html,
+  body,
+  #root {
+    background: #ffffff !important;
+    color: #111111 !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only-sheet {
+    display: block !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #111111 !important;
+  }
+
+  .print-message-card {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .print-message-card.print-allow-break {
+    break-inside: auto;
+    page-break-inside: auto;
+  }
+
+  .print-code-block,
+  .print-table-wrap,
+  .print-blockquote {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  pre,
+  code {
+    white-space: pre-wrap !important;
+    word-break: break-word !important;
+    overflow-wrap: anywhere !important;
+  }
+
+  a {
+    color: #111111 !important;
+    text-decoration: underline !important;
+  }
+}

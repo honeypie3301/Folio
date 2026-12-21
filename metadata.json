@@ -1,0 +1,6 @@
+{
+  "name": "Folio",
+  "description": "Convert OpenAI Codex CLI local .jsonl session histories into clean, readable PDFs in the browser or with a standalone Windows launcher.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
