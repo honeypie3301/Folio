@@ -243,6 +243,65 @@ export function parseSessionIndex(content: string): Map<string, CodexIndexEntry>
   return map;
 }
 
+function isInjectedPromptWrapper(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return true;
+  const lower = trimmed.toLowerCase();
+  if (
+    lower.startsWith('<environment_context>') ||
+    lower.startsWith('<permissions instructions>') ||
+    lower.startsWith('<collaboration_mode>') ||
+    lower.startsWith('<skills_instructions>') ||
+    lower.startsWith('<user_instructions>') ||
+    lower.startsWith('<instructions>') ||
+    lower.startsWith('<app-context>') ||
+    lower.startsWith('<system-reminder>') ||
+    lower.startsWith('# agents.md instructions') ||
+    lower.startsWith('<turn_aborted>')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function extractSimpleText(value: unknown): string {
+  if (typeof value === 'string') return value.trim();
+  return '';
+}
+
+function extractFallbackImages(rawImages: unknown, imageUrls?: Map<string, string>): CodexImagePart[] {
+  if (!Array.isArray(rawImages)) return [];
+  const out: CodexImagePart[] = [];
+  for (const item of rawImages) {
+    const imgPath =
+      typeof item === 'string'
+        ? item
+        : (() => {
+            const rec = asRecord(item);
+            if (!rec) return '';
+            if (typeof rec.path === 'string' && rec.path) return rec.path;
+            if (typeof rec.image_url === 'string' && rec.image_url) return rec.image_url;
+            return '';
+          })();
+    if (!imgPath) continue;
+    const name = getBaseName(imgPath);
+    const previewUrl =
+      imageUrls?.get(imgPath.replace(/\\/g, '/').toLowerCase()) ??
+      imageUrls?.get(name.toLowerCase());
+    out.push({ path: imgPath, name, previewUrl });
+  }
+  return out;
+}
+
+interface PendingTurn {
+  itemId: string;
+  role: MessageRole;
+  timestamp: string;
+  timestampMs: number;
+  text: string;
+  images: CodexImagePart[];
+}
+
 export function parseCodexFiles(
   files: RawSessionFile[],
   imageUrls?: Map<string, string>,
@@ -267,10 +326,10 @@ export function parseCodexFiles(
     }
   }
 
-  const sessionsMap = new Map<string, SessionAccumulator>();
+  const sessionsMap = new Map<string, SessionAccumulator & { hasMainFile: boolean; memberIds: Set<string> }>();
   let ignoredLines = 0;
 
-  const getOrCreate = (id: string): SessionAccumulator => {
+  const getOrCreate = (id: string): SessionAccumulator & { hasMainFile: boolean; memberIds: Set<string> } => {
     let existing = sessionsMap.get(id);
     if (!existing) {
       existing = {
@@ -279,6 +338,8 @@ export function parseCodexFiles(
         cliVersion: '',
         sourceLabel: '',
         isSubagent: false,
+        hasMainFile: false,
+        memberIds: new Set<string>([id]),
         messages: [],
         seenKeys: new Set<string>(),
         sourceFiles: new Set<string>(),
@@ -295,27 +356,41 @@ export function parseCodexFiles(
     const lines = file.content.split(/\r?\n/);
 
     let currentSessionId = '';
-    const pendingMessages: Array<{
-      itemId: string;
-      role: MessageRole;
-      timestamp: string;
-      timestampMs: number;
-      text: string;
-      images: CodexImagePart[];
-    }> = [];
+    let currentThreadId = '';
+    const itemCompletedMessages: PendingTurn[] = [];
+    const legacyEventMessages: PendingTurn[] = [];
+    const responseItemMessages: PendingTurn[] = [];
+    const topLevelMessages: PendingTurn[] = [];
 
-    let fileMeta: {
-      cwd: string;
-      cliVersion: string;
-      isSubagent: boolean;
-      sourceLabel: string;
-      metaTimestamp: string;
-      metaTimestampMs: number;
-    } | null = null;
+    let hasFileMeta = false;
+    let metaCwd = '';
+    let metaCliVersion = '';
+    let metaIsSubagent = false;
+    let metaSourceLabel = '';
+    let metaTimestamp = '';
+    let metaTimestampMs = 0;
 
     for (const rawLine of lines) {
       const line = rawLine.trim();
       if (!line) continue;
+      if (line.charCodeAt(0) !== 123) {
+        ignoredLines += 1;
+        continue;
+      }
+
+      if (
+        hasFileMeta &&
+        line.indexOf('"session_meta"') === -1 &&
+        line.indexOf('"UserMessage"') === -1 &&
+        line.indexOf('"AgentMessage"') === -1 &&
+        line.indexOf('"user_message"') === -1 &&
+        line.indexOf('"agent_message"') === -1 &&
+        (itemCompletedMessages.length > 0 ||
+          legacyEventMessages.length > 0 ||
+          line.indexOf('"message"') === -1)
+      ) {
+        continue;
+      }
 
       let record: Record<string, unknown> | null = null;
       try {
@@ -335,92 +410,208 @@ export function parseCodexFiles(
       const lineTimestamp = typeof record.timestamp === 'string' ? record.timestamp : '';
       const lineTimestampMs = parseTimestampMs(record.timestamp);
 
+      // Very early Codex CLI sessions put metadata directly on line 1 without a type wrapper.
+      if (!lineType && typeof record.id === 'string' && record.id.trim() && !hasFileMeta) {
+        currentThreadId = record.id.trim();
+        const metaTs = typeof record.timestamp === 'string' ? record.timestamp : '';
+        hasFileMeta = true;
+        metaCwd = typeof record.cwd === 'string' ? record.cwd : '';
+        metaCliVersion = typeof record.cli_version === 'string' ? record.cli_version : '';
+        metaIsSubagent = false;
+        metaSourceLabel = 'cli';
+        metaTimestamp = metaTs;
+        metaTimestampMs = parseTimestampMs(metaTs);
+        continue;
+      }
+
       if (lineType === 'session_meta' && payload) {
-        const sid =
-          (typeof payload.session_id === 'string' && payload.session_id.trim()) ||
-          (typeof payload.id === 'string' && payload.id.trim()) ||
-          '';
-        if (sid) {
-          currentSessionId = sid;
-        }
+        const sid = typeof payload.session_id === 'string' ? payload.session_id.trim() : '';
+        const pid = typeof payload.id === 'string' ? payload.id.trim() : '';
+        if (sid && !currentSessionId) currentSessionId = sid;
+        if (pid && !currentThreadId) currentThreadId = pid;
         const sub = detectSubagent(payload.source);
         const metaTs =
           (typeof payload.timestamp === 'string' && payload.timestamp) || lineTimestamp;
-        fileMeta = {
-          cwd: typeof payload.cwd === 'string' ? payload.cwd : '',
-          cliVersion: typeof payload.cli_version === 'string' ? payload.cli_version : '',
-          isSubagent: sub.isSubagent,
-          sourceLabel: sub.label,
-          metaTimestamp: metaTs,
-          metaTimestampMs: parseTimestampMs(metaTs),
-        };
+        hasFileMeta = true;
+        if (typeof payload.cwd === 'string' && payload.cwd) metaCwd = payload.cwd;
+        if (typeof payload.cli_version === 'string' && payload.cli_version) metaCliVersion = payload.cli_version;
+        if (sub.isSubagent) {
+          metaIsSubagent = true;
+          metaSourceLabel = sub.label;
+        } else if (sub.label && !metaSourceLabel) {
+          metaSourceLabel = sub.label;
+        }
+        if (metaTs && !metaTimestamp) metaTimestamp = metaTs;
+        const parsedMetaTsMs = parseTimestampMs(metaTs);
+        if (parsedMetaTsMs && !metaTimestampMs) metaTimestampMs = parsedMetaTsMs;
         continue;
       }
 
-      if (lineType !== 'event_msg' || !payload) {
+      if (lineType === 'event_msg' && payload) {
+        const payloadType = typeof payload.type === 'string' ? payload.type : '';
+
+        if (payloadType === 'item_completed') {
+          const item = asRecord(payload.item);
+          if (!item) continue;
+
+          const itemType = typeof item.type === 'string' ? item.type : '';
+          let role: MessageRole | null = null;
+          if (itemType === 'UserMessage') {
+            role = 'user';
+          } else if (itemType === 'AgentMessage') {
+            role = 'assistant';
+          } else {
+            continue;
+          }
+
+          const { text, images } = extractMessageParts(item.content, imageUrls);
+          if (!text && images.length === 0) continue;
+
+          const itemId = typeof item.id === 'string' ? item.id : '';
+          const msgTs =
+            (typeof item.timestamp === 'string' && item.timestamp) ||
+            (typeof payload.timestamp === 'string' && payload.timestamp) ||
+            lineTimestamp;
+          const msgTsMs = parseTimestampMs(msgTs) || lineTimestampMs;
+
+          itemCompletedMessages.push({
+            itemId,
+            role,
+            timestamp: msgTs,
+            timestampMs: msgTsMs,
+            text,
+            images,
+          });
+          continue;
+        }
+
+        if (payloadType === 'user_message' || payloadType === 'agent_message') {
+          const role: MessageRole = payloadType === 'user_message' ? 'user' : 'assistant';
+          const text =
+            extractSimpleText(payload.message) ||
+            extractSimpleText(payload.text) ||
+            extractMessageParts(payload.content, imageUrls).text;
+          const images = [
+            ...extractFallbackImages(payload.images, imageUrls),
+            ...extractFallbackImages(payload.local_images, imageUrls),
+          ];
+          if (!text && images.length === 0) continue;
+
+          const msgTs =
+            (typeof payload.timestamp === 'string' && payload.timestamp) || lineTimestamp;
+          const msgTsMs = parseTimestampMs(msgTs) || lineTimestampMs;
+          legacyEventMessages.push({
+            itemId: typeof payload.id === 'string' ? payload.id : '',
+            role,
+            timestamp: msgTs,
+            timestampMs: msgTsMs,
+            text,
+            images,
+          });
+          continue;
+        }
+
         continue;
       }
 
-      if (payload.type !== 'item_completed') {
+      if (lineType === 'response_item' && payload && payload.type === 'message') {
+        const rawRole = typeof payload.role === 'string' ? payload.role.toLowerCase() : '';
+        if (rawRole !== 'user' && rawRole !== 'assistant') continue;
+        const role: MessageRole = rawRole === 'user' ? 'user' : 'assistant';
+        const { text, images } = extractMessageParts(payload.content, imageUrls);
+        if (!text && images.length === 0) continue;
+        if (role === 'user' && images.length === 0 && isInjectedPromptWrapper(text)) {
+          continue;
+        }
+        const msgTs =
+          (typeof payload.timestamp === 'string' && payload.timestamp) || lineTimestamp;
+        const msgTsMs = parseTimestampMs(msgTs) || lineTimestampMs;
+        responseItemMessages.push({
+          itemId: typeof payload.id === 'string' ? payload.id : '',
+          role,
+          timestamp: msgTs,
+          timestampMs: msgTsMs,
+          text,
+          images,
+        });
         continue;
       }
 
-      const item = asRecord(payload.item);
-      if (!item) continue;
-
-      const itemType = typeof item.type === 'string' ? item.type : '';
-      let role: MessageRole | null = null;
-      if (itemType === 'UserMessage') {
-        role = 'user';
-      } else if (itemType === 'AgentMessage') {
-        role = 'assistant';
-      } else {
-        continue;
+      if (lineType === 'message') {
+        const rawRole = typeof record.role === 'string' ? record.role.toLowerCase() : '';
+        if (rawRole !== 'user' && rawRole !== 'assistant') continue;
+        const role: MessageRole = rawRole === 'user' ? 'user' : 'assistant';
+        const { text, images } = extractMessageParts(record.content, imageUrls);
+        if (!text && images.length === 0) continue;
+        if (role === 'user' && images.length === 0 && isInjectedPromptWrapper(text)) {
+          continue;
+        }
+        topLevelMessages.push({
+          itemId: typeof record.id === 'string' ? record.id : '',
+          role,
+          timestamp: lineTimestamp,
+          timestampMs: lineTimestampMs,
+          text,
+          images,
+        });
       }
-
-      const { text, images } = extractMessageParts(item.content, imageUrls);
-      if (!text && images.length === 0) {
-        continue;
-      }
-
-      const itemId = typeof item.id === 'string' ? item.id : '';
-      const msgTs =
-        (typeof item.timestamp === 'string' && item.timestamp) ||
-        (typeof payload.timestamp === 'string' && payload.timestamp) ||
-        lineTimestamp;
-      const msgTsMs = parseTimestampMs(msgTs) || lineTimestampMs;
-
-      pendingMessages.push({
-        itemId,
-        role,
-        timestamp: msgTs,
-        timestampMs: msgTsMs,
-        text,
-        images,
-      });
     }
 
-    const resolvedSessionId = currentSessionId || extractFallbackSessionId(file.name);
-    if (!fileMeta && pendingMessages.length === 0) {
+    // Prefer clean event_msg streams; fall back to response_item / top-level messages
+    // for older Codex CLI sessions that did not emit event_msg turns.
+    let pendingMessages: PendingTurn[];
+    if (itemCompletedMessages.length > 0) {
+      pendingMessages = itemCompletedMessages;
+    } else if (legacyEventMessages.length > 0) {
+      pendingMessages = legacyEventMessages;
+    } else if (responseItemMessages.length > 0) {
+      pendingMessages = responseItemMessages;
+    } else {
+      pendingMessages = topLevelMessages;
+    }
+
+    const isFileSubagent = metaIsSubagent;
+    // Keep subagent logs isolated so they never collide with or hide a parent chat.
+    const resolvedSessionId = isFileSubagent
+      ? currentThreadId || currentSessionId || extractFallbackSessionId(file.name)
+      : currentSessionId || currentThreadId || extractFallbackSessionId(file.name);
+
+    if (!hasFileMeta && pendingMessages.length === 0) {
       continue;
     }
 
-    const acc = getOrCreate(resolvedSessionId);
+    const bucketKey = isFileSubagent ? `sub:${resolvedSessionId}` : `main:${resolvedSessionId}`;
+    let acc = sessionsMap.get(bucketKey);
+    if (!acc) {
+      acc = getOrCreate(bucketKey);
+      acc.id = resolvedSessionId;
+      acc.memberIds = new Set<string>([resolvedSessionId]);
+    }
     acc.sourceFiles.add(displayFile);
+    if (currentThreadId) acc.memberIds.add(currentThreadId);
+    if (!isFileSubagent && currentSessionId) acc.memberIds.add(currentSessionId);
 
-    if (fileMeta) {
-      if (fileMeta.cwd && !acc.cwd) acc.cwd = fileMeta.cwd;
-      if (fileMeta.cliVersion && !acc.cliVersion) acc.cliVersion = fileMeta.cliVersion;
-      if (fileMeta.isSubagent) {
-        acc.isSubagent = true;
-        acc.sourceLabel = fileMeta.sourceLabel || 'subagent';
-      } else if (fileMeta.sourceLabel && !acc.sourceLabel) {
-        acc.sourceLabel = fileMeta.sourceLabel;
+    if (hasFileMeta) {
+      if (metaCwd && !acc.cwd) acc.cwd = metaCwd;
+      if (metaCliVersion && !acc.cliVersion) acc.cliVersion = metaCliVersion;
+      if (isFileSubagent) {
+        if (!acc.hasMainFile) {
+          acc.isSubagent = true;
+          acc.sourceLabel = metaSourceLabel || 'subagent';
+        }
+      } else {
+        acc.hasMainFile = true;
+        acc.isSubagent = false;
+        if (metaSourceLabel) {
+          acc.sourceLabel = metaSourceLabel;
+        }
       }
-      if (fileMeta.metaTimestampMs && (!acc.metaTimestampMs || fileMeta.metaTimestampMs < acc.metaTimestampMs)) {
-        acc.metaTimestampMs = fileMeta.metaTimestampMs;
-        acc.metaTimestamp = fileMeta.metaTimestamp;
+      if (metaTimestampMs && (!acc.metaTimestampMs || metaTimestampMs < acc.metaTimestampMs)) {
+        acc.metaTimestampMs = metaTimestampMs;
+        acc.metaTimestamp = metaTimestamp;
       }
+    } else if (!isFileSubagent) {
+      acc.hasMainFile = true;
     }
 
     for (let i = 0; i < pendingMessages.length; i += 1) {
@@ -449,7 +640,18 @@ export function parseCodexFiles(
   let subagentCount = 0;
 
   for (const acc of sessionsMap.values()) {
-    if (acc.messages.length === 0 && !indexMap.has(acc.id)) {
+    let indexEntry: CodexIndexEntry | undefined = indexMap.get(acc.id);
+    if (!indexEntry) {
+      for (const memberId of acc.memberIds) {
+        const hit = indexMap.get(memberId);
+        if (hit) {
+          indexEntry = hit;
+          break;
+        }
+      }
+    }
+
+    if (acc.messages.length === 0 && !indexEntry) {
       continue;
     }
 
@@ -478,7 +680,6 @@ export function parseCodexFiles(
       }
     }
 
-    const indexEntry = indexMap.get(acc.id);
     const title = indexEntry?.thread_name || deriveFallbackTitle(acc.id, acc.messages);
 
     const firstMsg = acc.messages[0];

@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode } from 'react';
+import { Fragment, memo, type ReactNode, useMemo } from 'react';
 import { type InlineToken, type MarkdownBlock, parseMarkdown } from '../markdown';
 
 interface MarkdownContentProps {
@@ -248,7 +248,7 @@ function renderBlocks(blocks: MarkdownBlock[], tone: 'paper' | 'dark', keyPrefix
   });
 }
 
-export function MarkdownContent({ content, tone }: MarkdownContentProps) {
-  const blocks = parseMarkdown(content);
+export const MarkdownContent = memo(function MarkdownContent({ content, tone }: MarkdownContentProps) {
+  const blocks = useMemo(() => parseMarkdown(content), [content]);
   return <div className="min-w-0 [overflow-wrap:anywhere]">{renderBlocks(blocks, tone, 'md')}</div>;
-}
+});

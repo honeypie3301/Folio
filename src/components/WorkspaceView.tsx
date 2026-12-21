@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useDeferredValue,
   useEffect,
   useMemo,
   useRef,
@@ -16,6 +17,7 @@ import {
   FileText,
   FolderOpen,
   Printer,
+  RefreshCw,
   Search,
   Upload,
 } from 'lucide-react';
@@ -61,6 +63,11 @@ interface WorkspaceViewProps {
   previewTone: 'paper' | 'dark';
   pageSize: 'letter' | 'a4';
   exportFilename: string;
+  isDesktop?: boolean;
+  isRefreshingDesktop?: boolean;
+  desktopError?: string | null;
+  desktopSkippedLocked?: number;
+  desktopSessionsDir?: string;
   onSelectSession: (sessionId: string) => void;
   onToggleHideSubagents: () => void;
   onChangePreviewTone: (tone: 'paper' | 'dark') => void;
@@ -68,6 +75,7 @@ interface WorkspaceViewProps {
   onChangeExportFilename: (value: string) => void;
   onLoadDemo: () => void;
   onImportFiles: (files: RawSessionFile[], imageUrls: Map<string, string>, label: string) => void;
+  onRefreshDesktop?: () => void;
   onDownloadApp: () => void;
   onBackToLanding: () => void;
   onExportPdf: () => void;
@@ -163,15 +171,21 @@ async function extractImportPayload(
   return { rawFiles, imageUrls };
 }
 
-function countQueryHits(session: CodexSession, lowerQuery: string): number {
+interface SessionSearchEntry {
+  metaLower: string;
+  msgLowers: string[];
+}
+
+function countQueryHits(entry: SessionSearchEntry | undefined, lowerQuery: string): number {
+  if (!entry) return 0;
   let hits = 0;
-  for (const msg of session.messages) {
-    if (!msg.text) continue;
-    const lower = msg.text.toLowerCase();
+  const qLen = lowerQuery.length;
+  for (let i = 0; i < entry.msgLowers.length; i += 1) {
+    const lower = entry.msgLowers[i];
     let idx = 0;
     while ((idx = lower.indexOf(lowerQuery, idx)) !== -1) {
       hits += 1;
-      idx += lowerQuery.length;
+      idx += qLen;
     }
   }
   return hits;
@@ -184,6 +198,11 @@ export function WorkspaceView({
   previewTone,
   pageSize,
   exportFilename,
+  isDesktop = false,
+  isRefreshingDesktop = false,
+  desktopError = null,
+  desktopSkippedLocked = 0,
+  desktopSessionsDir = '',
   onSelectSession,
   onToggleHideSubagents,
   onChangePreviewTone,
@@ -191,11 +210,13 @@ export function WorkspaceView({
   onChangeExportFilename,
   onLoadDemo,
   onImportFiles,
+  onRefreshDesktop,
   onDownloadApp,
   onBackToLanding,
   onExportPdf,
 }: WorkspaceViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [sortOrder, setSortOrder] = useState<SortOrder>('newest');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [zipFormat, setZipFormat] = useState<ZipFormat>('html');
@@ -244,9 +265,27 @@ export function WorkspaceView({
     });
   }, [workspace]);
 
+  const searchIndex = useMemo(() => {
+    const index = new Map<string, SessionSearchEntry>();
+    if (!workspace) return index;
+    for (const session of workspace.sessions) {
+      const msgLowers: string[] = [];
+      for (const msg of session.messages) {
+        if (msg.text) {
+          msgLowers.push(msg.text.toLowerCase());
+        }
+      }
+      index.set(session.id, {
+        metaLower: `${session.title}\n${session.id}\n${session.cwd}`.toLowerCase(),
+        msgLowers,
+      });
+    }
+    return index;
+  }, [workspace]);
+
   const filteredSessions = useMemo(() => {
     if (!workspace) return [];
-    const query = searchQuery.trim().toLowerCase();
+    const query = deferredSearchQuery.trim().toLowerCase();
     const matched: Array<{ session: CodexSession; bodyHits: number }> = [];
 
     for (const session of workspace.sessions) {
@@ -255,11 +294,9 @@ export function WorkspaceView({
         matched.push({ session, bodyHits: 0 });
         continue;
       }
-      const metaMatch =
-        session.title.toLowerCase().includes(query) ||
-        session.id.toLowerCase().includes(query) ||
-        session.cwd.toLowerCase().includes(query);
-      const bodyHits = countQueryHits(session, query);
+      const entry = searchIndex.get(session.id);
+      const metaMatch = entry ? entry.metaLower.includes(query) : false;
+      const bodyHits = countQueryHits(entry, query);
       if (metaMatch || bodyHits > 0) {
         matched.push({ session, bodyHits });
       }
@@ -285,7 +322,7 @@ export function WorkspaceView({
     });
 
     return matched;
-  }, [workspace, hideSubagents, searchQuery, sortOrder]);
+  }, [workspace, searchIndex, hideSubagents, deferredSearchQuery, sortOrder]);
 
   const visibleSessions = useMemo(
     () => filteredSessions.map((item) => item.session),
@@ -593,39 +630,56 @@ export function WorkspaceView({
           <div className="flex items-center gap-4 min-w-0">
             <button
               type="button"
-              onClick={onBackToLanding}
+              onClick={isDesktop ? onRefreshDesktop : onBackToLanding}
               className="font-editorial text-2xl leading-none font-normal text-white hover:text-neutral-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              aria-label="Folio home"
+              aria-label={isDesktop ? 'Refresh Folio sessions' : 'Folio home'}
             >
               Folio
             </button>
-            <div className="flex items-center gap-3 text-[11px] text-neutral-400 border-l border-neutral-800 pl-3">
-              <button
-                type="button"
-                onClick={onDownloadApp}
-                className="hover:text-white transition-colors whitespace-nowrap shrink-0 flex items-center gap-1 cursor-pointer"
-              >
-                <Download className="w-3 h-3" strokeWidth={1.6} />
-                <span>Download App</span>
-              </button>
-              <button
-                type="button"
-                onClick={onBackToLanding}
-                className="hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                Website
-              </button>
-            </div>
+            {!isDesktop ? (
+              <div className="flex items-center gap-3 text-[11px] text-neutral-400 border-l border-neutral-800 pl-3">
+                <button
+                  type="button"
+                  onClick={onDownloadApp}
+                  className="hover:text-white transition-colors whitespace-nowrap shrink-0 flex items-center gap-1 cursor-pointer"
+                >
+                  <Download className="w-3 h-3" strokeWidth={1.6} />
+                  <span>Download App</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onBackToLanding}
+                  className="hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Website
+                </button>
+              </div>
+            ) : null}
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={onLoadDemo}
-              className="h-8 px-2.5 border border-neutral-800 bg-black text-xs text-neutral-200 hover:border-neutral-500 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Demo Chat
-            </button>
+            {isDesktop && onRefreshDesktop ? (
+              <button
+                type="button"
+                onClick={onRefreshDesktop}
+                disabled={isRefreshingDesktop}
+                className="h-8 px-2.5 border border-neutral-800 bg-black text-xs text-neutral-200 hover:border-neutral-500 hover:text-white disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${isRefreshingDesktop ? 'animate-spin' : ''}`}
+                  strokeWidth={1.6}
+                />
+                <span>Refresh</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onLoadDemo}
+                className="h-8 px-2.5 border border-neutral-800 bg-black text-xs text-neutral-200 hover:border-neutral-500 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Demo Chat
+              </button>
+            )}
             <button
               type="button"
               onClick={() => folderInputRef.current?.click()}
@@ -644,7 +698,11 @@ export function WorkspaceView({
             <SharpCheckbox
               checked={hideSubagents}
               onChange={() => onToggleHideSubagents()}
-              label="Hide Subagents"
+              label={
+                hiddenSubagentCount > 0
+                  ? `Hide Subagents (${hiddenSubagentCount})`
+                  : 'Hide Subagents'
+              }
               bordered
             />
             <button
@@ -727,13 +785,15 @@ export function WorkspaceView({
 
             {/* Session Rows */}
             <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-neutral-900">
-              {isImporting ? (
-                <div className="p-4 text-xs text-neutral-400 font-mono">
-                  Parsing .jsonl session files...
+              {isImporting || (isRefreshingDesktop && !workspace) ? (
+                <div className="p-4 text-xs text-neutral-400 font-mono break-all">
+                  {isRefreshingDesktop
+                    ? `Scanning ${desktopSessionsDir || '.codex/sessions'}...`
+                    : 'Parsing .jsonl session files...'}
                 </div>
-              ) : importError ? (
+              ) : importError || desktopError ? (
                 <div className="p-4 text-xs text-neutral-300 space-y-2">
-                  <p>{importError}</p>
+                  <p>{importError || desktopError}</p>
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
@@ -779,7 +839,7 @@ export function WorkspaceView({
                   return (
                     <div
                       key={session.id}
-                      className={`flex items-start gap-2.5 px-3 py-2.5 transition-colors ${
+                      className={`cv-row flex items-start gap-2.5 px-3 py-2.5 transition-colors ${
                         isActive
                           ? 'bg-neutral-900 text-white'
                           : 'bg-black text-neutral-300 hover:bg-neutral-950 hover:text-white'
@@ -806,7 +866,9 @@ export function WorkspaceView({
                           </span>
                         </div>
                         <div className="mt-1.5 flex items-center justify-between gap-2 font-mono text-[10.5px] text-neutral-500">
-                          <span className="truncate">{formatShortPath(session.cwd)}</span>
+                          <span className="truncate" title={session.cwd || undefined}>
+                            {formatShortPath(session.cwd)}
+                          </span>
                           <span className="shrink-0 tabular-nums">
                             {formatDateTime(session.lastTimestampMs || session.lastTimestamp)}
                           </span>
@@ -1048,6 +1110,7 @@ export function WorkspaceView({
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0 truncate">
               {workspace ? (
                 <span>
+                  {isDesktop && desktopSessionsDir ? `${desktopSessionsDir} · ` : ''}
                   Loaded {workspace.sessions.length} session{workspace.sessions.length === 1 ? '' : 's'}
                   {hiddenSubagentCount > 0
                     ? ` (${hiddenSubagentCount} subagent log${hiddenSubagentCount === 1 ? '' : 's'} hidden)`
@@ -1055,11 +1118,16 @@ export function WorkspaceView({
                   {' · '}
                   {workspace.sessionFiles} file{workspace.sessionFiles === 1 ? '' : 's'}
                   {workspace.hasIndex ? ' · indexed' : ''}
+                  {desktopSkippedLocked > 0 ? ` · ${desktopSkippedLocked} locked skipped` : ''}
                   {' · '}
                   100% local
                 </span>
               ) : (
-                <span>Ready · Drop .jsonl or sessions folder · 100% local</span>
+                <span>
+                  {isDesktop && desktopSessionsDir
+                    ? `${desktopSessionsDir} · Ready`
+                    : 'Ready · Drop .jsonl or sessions folder · 100% local'}
+                </span>
               )}
               {notice ? <span className="text-neutral-200">· {notice}</span> : null}
             </div>

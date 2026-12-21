@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import {
   type CodexSession,
   formatTimestampWithOffset,
@@ -12,7 +13,7 @@ interface TranscriptDocumentProps {
   isPrintTarget?: boolean;
 }
 
-export function TranscriptDocument({
+export const TranscriptDocument = memo(function TranscriptDocument({
   session,
   tone,
   pageSize = 'letter',
@@ -127,8 +128,8 @@ export function TranscriptDocument({
           const allowBreak = msg.text.length > 750 || msg.images.length > 0;
 
           const cardClass = isPaper
-            ? `print-message-card ${allowBreak ? 'print-allow-break' : ''} border border-neutral-300 bg-white`
-            : `print-message-card ${allowBreak ? 'print-allow-break' : ''} border border-neutral-800 bg-black`;
+            ? `cv-card print-message-card ${allowBreak ? 'print-allow-break' : ''} border border-neutral-300 bg-white`
+            : `cv-card print-message-card ${allowBreak ? 'print-allow-break' : ''} border border-neutral-800 bg-black`;
 
           const headerClass = isPaper
             ? isUser
@@ -194,6 +195,8 @@ export function TranscriptDocument({
                             <img
                               src={img.previewUrl}
                               alt={img.name}
+                              loading={isPrintTarget ? 'eager' : 'lazy'}
+                              decoding={isPrintTarget ? 'sync' : 'async'}
                               referrerPolicy="no-referrer"
                               className={
                                 isPaper
@@ -235,4 +238,4 @@ export function TranscriptDocument({
       </div>
     </article>
   );
-}
+});

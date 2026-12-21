@@ -52,7 +52,7 @@ npx tsx --test src/codexParser.test.ts src/markdown.test.ts src/zip.test.ts
 
 ## Launcher Sync
 
-`scripts/sync_launcher.py` injects `src/shared/transcriptPdf.css` into `src/scripts/codex_pdf.ps1`, enforces CRLF line endings, verifies round-trip integrity, and writes identical outputs to:
+`scripts/sync_launcher.py` builds the desktop UI bundle (`FOLIO_DESKTOP_BUILD=1`), generates a monochrome `folio.ico`, embeds `src/scripts/FolioDesktop.cs` and `src/scripts/build_desktop.ps1`, enforces CRLF line endings, verifies all sections, and writes identical outputs to:
 
 - `codex_pdf.bat`
 - `src/generated/codex_pdf.bat` (bundled for the **Download** / **Download App** buttons)

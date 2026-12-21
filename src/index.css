@@ -133,6 +133,16 @@
   background: #333333;
 }
 
+.cv-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px;
+}
+
+.cv-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 66px;
+}
+
 .print-only-sheet {
   display: none;
 }
@@ -140,6 +150,11 @@
 @media print {
   @page {
     margin: 14mm 14mm 16mm 14mm;
+  }
+
+  .cv-card,
+  .cv-row {
+    content-visibility: visible !important;
   }
 
   html,

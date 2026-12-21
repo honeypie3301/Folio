@@ -188,3 +188,160 @@ test('parseCodexFiles handles standalone jsonl without session_meta and sanitize
 
   assert.equal(sanitizeFilename('API / Auth: v2?'), 'API-Auth-v2');
 });
+
+test('parseCodexFiles decodes legacy event_msg user_message/agent_message and response_item fallback', () => {
+  const legacyEventFile = [
+    JSON.stringify({
+      type: 'session_meta',
+      timestamp: '2026-06-02T11:00:00Z',
+      payload: {
+        id: 'legacy-evt-1',
+        cwd: 'C:\\dev\\old',
+        cli_version: '0.45.0',
+      },
+    }),
+    JSON.stringify({
+      type: 'event_msg',
+      timestamp: '2026-06-02T11:01:00Z',
+      payload: {
+        type: 'user_message',
+        message: 'Why is the build failing?',
+      },
+    }),
+    JSON.stringify({
+      type: 'event_msg',
+      timestamp: '2026-06-02T11:02:00Z',
+      payload: {
+        type: 'agent_message',
+        message: 'Checking tsconfig compiler options.',
+      },
+    }),
+  ].join('\n');
+
+  const responseFallbackFile = [
+    JSON.stringify({
+      type: 'session_meta',
+      timestamp: '2026-10-15T09:00:00Z',
+      payload: {
+        id: 'resp-only-1',
+        cwd: 'C:\\dev\\oct',
+      },
+    }),
+    JSON.stringify({
+      type: 'response_item',
+      timestamp: '2026-10-15T09:00:05Z',
+      payload: {
+        type: 'message',
+        role: 'user',
+        content: [{ type: 'input_text', text: '<environment_context>\n<cwd>C:\\dev\\oct</cwd>\n</environment_context>' }],
+      },
+    }),
+    JSON.stringify({
+      type: 'response_item',
+      timestamp: '2026-10-15T09:00:06Z',
+      payload: {
+        type: 'message',
+        role: 'user',
+        content: [{ type: 'input_text', text: '# AGENTS.md instructions\nRules here' }],
+      },
+    }),
+    JSON.stringify({
+      type: 'response_item',
+      timestamp: '2026-10-15T09:00:10Z',
+      payload: {
+        type: 'message',
+        role: 'user',
+        content: [{ type: 'input_text', text: 'Summarize my October commits.' }],
+      },
+    }),
+    JSON.stringify({
+      type: 'response_item',
+      timestamp: '2026-10-15T09:00:20Z',
+      payload: {
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: 'Here are the highlights.' }],
+      },
+    }),
+  ].join('\n');
+
+  const result = parseCodexFiles([
+    { name: 'old.jsonl', relativePath: '2026/06/02/old.jsonl', content: legacyEventFile },
+    { name: 'oct.jsonl', relativePath: '2026/10/15/oct.jsonl', content: responseFallbackFile },
+  ]);
+
+  assert.equal(result.sessions.length, 2);
+
+  const legacyEvt = result.sessions.find((s) => s.id === 'legacy-evt-1');
+  assert.ok(legacyEvt);
+  assert.equal(legacyEvt.messages.length, 2);
+  assert.equal(legacyEvt.messages[0].text, 'Why is the build failing?');
+  assert.equal(legacyEvt.messages[1].text, 'Checking tsconfig compiler options.');
+
+  const respOnly = result.sessions.find((s) => s.id === 'resp-only-1');
+  assert.ok(respOnly);
+  assert.equal(respOnly.messages.length, 2);
+  assert.equal(respOnly.messages[0].text, 'Summarize my October commits.');
+  assert.equal(respOnly.messages[1].text, 'Here are the highlights.');
+});
+
+test('parseCodexFiles isolates subagent files sharing a parent session_id', () => {
+  const parent = [
+    JSON.stringify({
+      type: 'session_meta',
+      timestamp: '2026-12-10T10:00:00Z',
+      payload: {
+        session_id: 'shared-parent-id',
+        id: 'shared-parent-id',
+        source: 'cli',
+      },
+    }),
+    JSON.stringify({
+      type: 'event_msg',
+      timestamp: '2026-12-10T10:01:00Z',
+      payload: {
+        type: 'item_completed',
+        item: { id: 'u1', type: 'UserMessage', content: [{ type: 'text', text: 'Diagnose custom wand core crashes' }] },
+      },
+    }),
+  ].join('\n');
+
+  const subagent = [
+    JSON.stringify({
+      type: 'session_meta',
+      timestamp: '2026-12-10T10:02:00Z',
+      payload: {
+        session_id: 'shared-parent-id',
+        id: 'child-subagent-id',
+        source: { subagent: 'guardian' },
+      },
+    }),
+    JSON.stringify({
+      type: 'event_msg',
+      timestamp: '2026-12-10T10:03:00Z',
+      payload: {
+        type: 'item_completed',
+        item: { id: 'a1', type: 'AgentMessage', content: [{ type: 'text', text: 'Policy check ok.' }] },
+      },
+    }),
+  ].join('\n');
+
+  const result = parseCodexFiles([
+    { name: 'sub.jsonl', relativePath: '2026/12/10/sub.jsonl', content: subagent },
+    { name: 'main.jsonl', relativePath: '2026/12/10/main.jsonl', content: parent },
+  ]);
+
+  assert.equal(result.sessions.length, 2);
+  assert.equal(result.subagentCount, 1);
+
+  const main = result.sessions.find((s) => !s.isSubagent);
+  assert.ok(main);
+  assert.equal(main.id, 'shared-parent-id');
+  assert.equal(main.messages.length, 1);
+  assert.equal(main.title, 'Diagnose custom wand core crashes');
+
+  const sub = result.sessions.find((s) => s.isSubagent);
+  assert.ok(sub);
+  assert.equal(sub.id, 'child-subagent-id');
+});
+

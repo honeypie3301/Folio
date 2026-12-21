@@ -1,104 +1,191 @@
 #!/usr/bin/env python3
-"""Synchronize codex_pdf.bat (root & src/generated) from shared CSS and PowerShell sources."""
+"""Build and sync codex_pdf.bat (root & src/generated) as an offline Folio.exe builder."""
 
 from __future__ import annotations
 
 import argparse
+import base64
+import io
+import os
+import subprocess
 import sys
+import tempfile
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-CSS_PATH = ROOT / "src" / "shared" / "transcriptPdf.css"
-PS_PATH = ROOT / "src" / "scripts" / "codex_pdf.ps1"
+PS_PATH = ROOT / "src" / "scripts" / "build_desktop.ps1"
+CS_PATH = ROOT / "src" / "scripts" / "FolioDesktop.cs"
+ICO_PATH = ROOT / "public" / "favicon.ico"
 ROOT_BAT = ROOT / "codex_pdf.bat"
 GENERATED_BAT = ROOT / "src" / "generated" / "codex_pdf.bat"
 TARGETS = (ROOT_BAT, GENERATED_BAT)
-
-MARKER = "REM ================== EMBEDDED PAYLOAD =================="
-CSS_PLACEHOLDER = "/*__TRANSCRIPT_CSS__*/"
 
 BAT_HEADER = "\r\n".join(
     [
         "@echo off",
         "setlocal",
-        "title Folio - Codex CLI to PDF",
+        "title Folio - Build Desktop App",
         'set "SCRIPT_PATH=%~f0"',
-        'powershell -NoProfile -ExecutionPolicy Bypass -Command "$c=[IO.File]::ReadAllText($env:SCRIPT_PATH,[Text.Encoding]::UTF8);$p=($c -split (\'#__\'+\'PS__\'),2)[1];Invoke-Expression $p"',
+        'powershell -NoProfile -ExecutionPolicy Bypass -Command "$c=[IO.File]::ReadAllText($env:SCRIPT_PATH,[Text.Encoding]::UTF8);$s=($c -split (\'#__PS\'+\'_START__\'),2)[1];$p=($s -split (\'#__PS\'+\'_END__\'),2)[0];Invoke-Expression $p"',
         "if errorlevel 1 pause",
         "exit /b",
-        MARKER,
-        "#__PS__",
+        "REM ================== EMBEDDED PAYLOAD ==================",
+        "#__PS_START__",
     ]
 )
 
+FIXED_ZIP_TIME = (2026, 1, 1, 0, 0, 0)
 
-def build_payload() -> tuple[bytes, str, str]:
-    css = CSS_PATH.read_text(encoding="utf-8").replace("\r\n", "\n").strip()
+
+def wrap_b64(data: bytes, width: int = 76) -> str:
+    encoded = base64.b64encode(data).decode("ascii")
+    return "\n".join(encoded[i : i + width] for i in range(0, len(encoded), width))
+
+
+def extract_section(text: str, name: str) -> str:
+    start_tag = f"#__{name}_START__"
+    end_tag = f"#__{name}_END__"
+    s = text.find(start_tag)
+    e = text.find(end_tag)
+    if s < 0 or e <= s:
+        raise AssertionError(f"Missing section {name}")
+    return text[s + len(start_tag) : e]
+
+
+def load_folio_ico() -> bytes:
+    """Load the crisp multi-size monochrome ICO used by Folio.exe and the web app."""
+    if not ICO_PATH.is_file():
+        raise FileNotFoundError(f"Missing icon file: {ICO_PATH}")
+    data = ICO_PATH.read_bytes()
+    if data[:4] != b"\x00\x00\x01\x00":
+        raise ValueError(f"Invalid ICO header in {ICO_PATH}")
+    return data
+
+
+def build_desktop_bundle_zip() -> bytes:
+    env = os.environ.copy()
+    env["FOLIO_DESKTOP_BUILD"] = "1"
+    vite_bin = ROOT / "node_modules" / ".bin" / ("vite.cmd" if os.name == "nt" else "vite")
+    with tempfile.TemporaryDirectory(prefix="folio-vite-") as tmp_dir:
+        out_dir = Path(tmp_dir)
+        cmd = [str(vite_bin), "build", "--outDir", str(out_dir), "--emptyOutDir"]
+        if not vite_bin.exists():
+            cmd = ["npx", "vite", "build", "--outDir", str(out_dir), "--emptyOutDir"]
+        res = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True)
+        if res.returncode != 0:
+            sys.stderr.write(res.stdout)
+            sys.stderr.write(res.stderr)
+            raise RuntimeError(f"Desktop Vite build failed with exit code {res.returncode}")
+
+        files = sorted(
+            p for p in out_dir.rglob("*") if p.is_file() and "assets/aistudio/" not in p.relative_to(out_dir).as_posix()
+        )
+        if not any(p.relative_to(out_dir).as_posix() == "index.html" for p in files):
+            raise RuntimeError("Desktop Vite build did not produce index.html")
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+            for file_path in files:
+                rel = file_path.relative_to(out_dir).as_posix()
+                info = zipfile.ZipInfo(rel, date_time=FIXED_ZIP_TIME)
+                info.compress_type = zipfile.ZIP_DEFLATED
+                info.external_attr = 0o644 << 16
+                zf.writestr(info, file_path.read_bytes())
+        return buf.getvalue()
+
+
+def build_payload() -> tuple[bytes, str, bytes]:
     ps = PS_PATH.read_text(encoding="utf-8").replace("\r\n", "\n").strip()
+    cs_bytes = CS_PATH.read_bytes().replace(b"\r\n", b"\n")
+    app_zip = build_desktop_bundle_zip()
+    ico_bytes = load_folio_ico()
 
-    if CSS_PLACEHOLDER not in ps:
-        raise ValueError(f"Missing placeholder {CSS_PLACEHOLDER!r} in {PS_PATH}")
+    body = "\n".join(
+        [
+            ps,
+            "#__PS_END__",
+            "#__CS_B64_START__",
+            wrap_b64(cs_bytes),
+            "#__CS_B64_END__",
+            "#__APP_ZIP_B64_START__",
+            wrap_b64(app_zip),
+            "#__APP_ZIP_B64_END__",
+            "#__ICO_B64_START__",
+            wrap_b64(ico_bytes),
+            "#__ICO_B64_END__",
+        ]
+    )
+    blob = f"{BAT_HEADER}\r\n{body.replace(chr(10), chr(13) + chr(10))}\r\n".encode("utf-8")
+    return blob, ps, cs_bytes
 
-    indented_css = "\n".join(f"  {line}" if line else "" for line in css.splitlines())
-    merged_ps = ps.replace(CSS_PLACEHOLDER, indented_css)
 
-    if CSS_PLACEHOLDER in merged_ps:
-        raise ValueError("Placeholder remained after CSS injection")
-
-    merged_crlf = merged_ps.replace("\n", "\r\n")
-    blob = f"{BAT_HEADER}\r\n{merged_crlf}\r\n".encode("utf-8")
-    return blob, indented_css, merged_ps
-
-
-def verify_roundtrip(blob: bytes, expected_css: str, expected_ps: str) -> None:
+def verify_blob(blob: bytes, expected_ps: str, expected_cs: bytes) -> None:
     if b"\r\n" not in blob:
         raise AssertionError("Generated .bat is missing CRLF line endings")
-    stripped_crlf = blob.replace(b"\r\n", b"")
-    if b"\n" in stripped_crlf or b"\r" in stripped_crlf:
+    stripped = blob.replace(b"\r\n", b"")
+    if b"\n" in stripped or b"\r" in stripped:
         raise AssertionError("Generated .bat contains non-CRLF line endings")
 
     text = blob.decode("utf-8").replace("\r\n", "\n")
-    parts = text.split("#__PS__\n", 1)
-    if len(parts) != 2:
-        raise AssertionError("Generated .bat is missing #__PS__ payload marker")
-
-    embedded_ps = parts[1].strip()
+    embedded_ps = extract_section(text, "PS").strip()
     if embedded_ps != expected_ps:
-        raise AssertionError("Round-trip PowerShell payload mismatch")
-    if expected_css not in embedded_ps:
-        raise AssertionError("Round-trip shared CSS missing from embedded payload")
-    if CSS_PLACEHOLDER in embedded_ps:
-        raise AssertionError("Unresolved CSS placeholder found in payload")
+        raise AssertionError("Embedded PowerShell builder mismatch")
+
+    embedded_cs = base64.b64decode("".join(extract_section(text, "CS_B64").split()))
+    if embedded_cs != expected_cs:
+        raise AssertionError("Embedded FolioDesktop.cs mismatch")
+
+    embedded_zip = base64.b64decode("".join(extract_section(text, "APP_ZIP_B64").split()))
+    with zipfile.ZipFile(io.BytesIO(embedded_zip), "r") as zf:
+        names = set(zf.namelist())
+        if "index.html" not in names:
+            raise AssertionError("Embedded app.zip missing index.html")
+        if any("aistudio/" in n for n in names):
+            raise AssertionError("Embedded app.zip unexpectedly contains aistudio assets")
+
+    embedded_ico = base64.b64decode("".join(extract_section(text, "ICO_B64").split()))
+    if embedded_ico != ICO_PATH.read_bytes():
+        raise AssertionError("Embedded folio.ico does not match public/favicon.ico")
+
+    max_len = max(len(line) for line in blob.splitlines())
+    if max_len > 1000:
+        raise AssertionError(f"Generated .bat line too long ({max_len} bytes)")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Sync root and src/generated codex_pdf.bat with round-trip verification."
+        description="Build and sync root and src/generated codex_pdf.bat (Folio.exe builder)."
     )
     parser.add_argument(
         "--check",
         action="store_true",
-        help="Verify generated launchers are in sync without modifying disk.",
+        help="Verify generated launchers match source scripts and embedded payload integrity.",
     )
     args = parser.parse_args()
 
-    payload, expected_css, expected_ps = build_payload()
-    verify_roundtrip(payload, expected_css, expected_ps)
-
     if args.check:
-        ok = True
+        expected_ps = PS_PATH.read_text(encoding="utf-8").replace("\r\n", "\n").strip()
+        expected_cs = CS_PATH.read_bytes().replace(b"\r\n", b"\n")
+        blobs: list[bytes] = []
         for target in TARGETS:
-            if not target.is_file() or target.read_bytes() != payload:
-                print(f"OUT OF SYNC: {target.relative_to(ROOT)}", file=sys.stderr)
-                ok = False
-        if not ok:
-            print("Run: python3 scripts/sync_launcher.py", file=sys.stderr)
+            if not target.is_file():
+                print(f"MISSING: {target.relative_to(ROOT)}", file=sys.stderr)
+                return 1
+            data = target.read_bytes()
+            verify_blob(data, expected_ps, expected_cs)
+            blobs.append(data)
+        if blobs[0] != blobs[1]:
+            print("OUT OF SYNC: codex_pdf.bat and src/generated/codex_pdf.bat differ", file=sys.stderr)
             return 1
         print(
             f"OK: codex_pdf.bat and src/generated/codex_pdf.bat are in sync "
-            f"({len(payload)} bytes, round-trip verified)."
+            f"({len(blobs[0])} bytes, verified)."
         )
         return 0
+
+    payload, expected_ps, expected_cs = build_payload()
+    verify_blob(payload, expected_ps, expected_cs)
 
     for target in TARGETS:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -106,7 +193,7 @@ def main() -> int:
 
     print(
         f"Synced codex_pdf.bat and src/generated/codex_pdf.bat "
-        f"({len(payload)} bytes, round-trip verified)."
+        f"({len(payload)} bytes, verified)."
     )
     return 0
 

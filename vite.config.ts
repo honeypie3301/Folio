@@ -5,9 +5,32 @@ import path from 'path';
 import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
+  const isDesktopBuild = process.env.FOLIO_DESKTOP_BUILD === '1';
+
   return {
     base: './',
+    define: isDesktopBuild
+      ? {'import.meta.env.VITE_FOLIO_DESKTOP': JSON.stringify('1')}
+      : undefined,
     plugins: [
+      isDesktopBuild
+        ? {
+            name: 'stub-launcher-for-desktop-build',
+            enforce: 'pre' as const,
+            resolveId(source: string) {
+              if (source.includes('generated/codex_pdf.bat')) {
+                return '\0folio-empty-launcher';
+              }
+              return null;
+            },
+            load(id: string) {
+              if (id === '\0folio-empty-launcher') {
+                return 'export default "";';
+              }
+              return null;
+            },
+          }
+        : null,
       react(),
       tailwindcss(),
       // Copies src/assets into dist/ so root-relative URLs like
@@ -17,7 +40,7 @@ export default defineConfig(() => {
         name: 'copy-unbundled-src-assets',
         apply: 'build',
         closeBundle(error?: Error): void {
-          if (error) {
+          if (error || isDesktopBuild) {
             return;
           }
           const distDir = path.resolve(__dirname, 'dist');
@@ -28,7 +51,7 @@ export default defineConfig(() => {
           }
         },
       },
-    ],
+    ].filter(Boolean),
     // Pre-bundle pre-installed React hook libraries at boot so lazy discovery
     // with HMR disabled cannot split React across mismatched .vite/deps hashes.
     optimizeDeps: {

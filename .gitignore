@@ -7,3 +7,4 @@ coverage/
 .env*
 !.env.example
 *.example
+/public/assets/aistudio
