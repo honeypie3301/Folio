@@ -1,13 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <rect width="64" height="64" fill="#000000" />
-  <rect x="0.75" y="0.75" width="62.5" height="62.5" fill="none" stroke="#262626" stroke-width="1.5" />
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <rect width="256" height="256" fill="#000000" />
+  <rect x="6" y="6" width="244" height="244" fill="none" stroke="#2E2E2E" stroke-width="4" />
   <text
-    x="32"
-    y="47"
+    x="128"
+    y="196"
     text-anchor="middle"
-    font-family="Times New Roman, Times, Liberation Serif, Georgia, serif"
-    font-size="54"
-    fill="#ffffff"
+    font-family="Times New Roman, Times, Georgia, serif"
+    font-size="216"
+    fill="#FFFFFF"
   >F</text>
-  <rect x="16" y="52" width="32" height="3" fill="#ffffff" />
+  <rect x="66" y="210" width="124" height="10" fill="#FFFFFF" />
 </svg>
