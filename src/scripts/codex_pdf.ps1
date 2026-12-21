@@ -389,6 +389,24 @@ function Sanitize-Name([string]$name) {
   return $clean
 }
 
+function Read-SharedLines([string]$path) {
+  $fs = $null
+  $sr = $null
+  $lines = New-Object System.Collections.Generic.List[string]
+  try {
+    $share = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
+    $fs = [System.IO.File]::Open($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $share)
+    $sr = New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::UTF8, $true)
+    while ($null -ne ($ln = $sr.ReadLine())) {
+      $lines.Add($ln)
+    }
+  } finally {
+    if ($sr) { $sr.Dispose() }
+    elseif ($fs) { $fs.Dispose() }
+  }
+  return $lines
+}
+
 $codexRoot = Join-Path $env:USERPROFILE '.codex'
 $sessionsRoot = Join-Path $codexRoot 'sessions'
 $indexPath = Join-Path $codexRoot 'session_index.jsonl'
@@ -410,21 +428,26 @@ if (-not $pdfBrowser) {
 
 $indexTitles = @{}
 if (Test-Path -LiteralPath $indexPath) {
-  Get-Content -LiteralPath $indexPath -Encoding UTF8 | ForEach-Object {
-    $ln = $_.Trim()
-    if (-not $ln) { return }
-    try {
-      $obj = $ln | ConvertFrom-Json
-      if ($obj.id -and $obj.thread_name) {
-        $indexTitles[[string]$obj.id] = [string]$obj.thread_name
-      }
-    } catch {}
+  try {
+    foreach ($idxLine in (Read-SharedLines $indexPath)) {
+      $ln = $idxLine.Trim()
+      if (-not $ln) { continue }
+      try {
+        $obj = $ln | ConvertFrom-Json
+        if ($obj.id -and $obj.thread_name) {
+          $indexTitles[[string]$obj.id] = [string]$obj.thread_name
+        }
+      } catch {}
+    }
+  } catch {
+    Write-Host "Warning: could not read session_index.jsonl ($($_.Exception.Message))" -ForegroundColor Yellow
   }
 }
 
 Write-Host "Scanning $sessionsRoot ..." -ForegroundColor Gray
 $files = Get-ChildItem -LiteralPath $sessionsRoot -Filter '*.jsonl' -Recurse -File -ErrorAction SilentlyContinue
 $sessions = @{}
+$skippedLocked = 0
 
 foreach ($file in $files) {
   $sid = $null
@@ -433,7 +456,15 @@ foreach ($file in $files) {
   $isSubagent = $false
   $pending = New-Object System.Collections.Generic.List[object]
 
-  foreach ($line in [System.IO.File]::ReadLines($file.FullName, [System.Text.Encoding]::UTF8)) {
+  try {
+    $fileLines = Read-SharedLines $file.FullName
+  } catch {
+    $skippedLocked++
+    Write-Host "Skipped locked file: $($file.Name)" -ForegroundColor Yellow
+    continue
+  }
+
+  foreach ($line in $fileLines) {
     $trim = $line.Trim()
     if (-not $trim) { continue }
     try {
@@ -557,7 +588,8 @@ while ($true) {
   Write-Header
   $visible = @($allList | Where-Object { $showSubagents -or (-not $_.IsSubagent) } | Sort-Object LastTs -Descending)
   $hiddenCount = $allList.Count - $visible.Count
-  Write-Host ("Found {0} sessions ({1} subagent logs hidden)" -f $visible.Count, $hiddenCount) -ForegroundColor Gray
+  $skipNote = if ($skippedLocked -gt 0) { ", $skippedLocked locked skipped" } else { '' }
+  Write-Host ("Found {0} sessions ({1} subagent logs hidden{2})" -f $visible.Count, $hiddenCount, $skipNote) -ForegroundColor Gray
   Write-Host ''
 
   if ($visible.Count -eq 0) {
