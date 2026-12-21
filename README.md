@@ -18,8 +18,8 @@ All parsing and exporting happens locally. Your session files never leave your m
 
 - **Offline Windows Launcher (`codex_pdf.bat`)**
   - Requires no internet connection and no extra installs.
-  - Uses built-in Windows PowerShell and Microsoft Edge headless to scan `%USERPROFILE%\.codex\session_index.jsonl` and `%USERPROFILE%\.codex\sessions\**\*.jsonl`.
-  - Lists sessions interactively, lets you toggle subagents, opens a native Windows Save dialog to pick the PDF location and filename, and renders a print-ready PDF matching the web preview style.
+  - Uses built-in Windows PowerShell to scan `%USERPROFILE%\.codex\session_index.jsonl` and `%USERPROFILE%\.codex\sessions\**\*.jsonl`.
+  - Lists sessions interactively, lets you toggle subagents, opens a native Windows Save dialog to pick the location and filename, and renders PDFs through any installed Chromium browser (Edge, Chrome, Brave, Vivaldi, Chromium, or Opera), falling back to printable HTML if none is found.
 
 ## Codex `.jsonl` Parsing
 

@@ -9,17 +9,237 @@ function Write-Header {
   Write-Host ''
 }
 
-function Find-EdgeExecutable {
+function Find-PdfBrowser {
+  $pf = $env:ProgramFiles
+  $pf86 = ${env:ProgramFiles(x86)}
+  $la = $env:LOCALAPPDATA
+  $roam = $env:APPDATA
+  $pd = $env:ProgramData
+  $up = $env:USERPROFILE
+
   $candidates = @(
-    "$env:ProgramFiles(x86)\Microsoft\Edge\Application\msedge.exe",
-    "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe",
-    "$env:LOCALAPPDATA\Microsoft\Edge\Application\msedge.exe"
+    @{ Name = 'Microsoft Edge'; Paths = @("$pf86\Microsoft\Edge\Application\msedge.exe", "$pf\Microsoft\Edge\Application\msedge.exe", "$la\Microsoft\Edge\Application\msedge.exe") },
+    @{ Name = 'Microsoft Edge Beta'; Paths = @("$pf86\Microsoft\Edge Beta\Application\msedge.exe", "$pf\Microsoft\Edge Beta\Application\msedge.exe", "$la\Microsoft\Edge Beta\Application\msedge.exe") },
+    @{ Name = 'Microsoft Edge Dev'; Paths = @("$pf86\Microsoft\Edge Dev\Application\msedge.exe", "$pf\Microsoft\Edge Dev\Application\msedge.exe", "$la\Microsoft\Edge Dev\Application\msedge.exe") },
+    @{ Name = 'Microsoft Edge Canary'; Paths = @("$la\Microsoft\Edge SxS\Application\msedge.exe") },
+    @{ Name = 'Google Chrome'; Paths = @("$pf\Google\Chrome\Application\chrome.exe", "$pf86\Google\Chrome\Application\chrome.exe", "$la\Google\Chrome\Application\chrome.exe") },
+    @{ Name = 'Google Chrome Beta'; Paths = @("$pf\Google\Chrome Beta\Application\chrome.exe", "$pf86\Google\Chrome Beta\Application\chrome.exe", "$la\Google\Chrome Beta\Application\chrome.exe") },
+    @{ Name = 'Google Chrome Dev'; Paths = @("$pf\Google\Chrome Dev\Application\chrome.exe", "$pf86\Google\Chrome Dev\Application\chrome.exe", "$la\Google\Chrome Dev\Application\chrome.exe") },
+    @{ Name = 'Google Chrome Canary'; Paths = @("$la\Google\Chrome SxS\Application\chrome.exe") },
+    @{ Name = 'Brave'; Paths = @("$pf\BraveSoftware\Brave-Browser\Application\brave.exe", "$pf86\BraveSoftware\Brave-Browser\Application\brave.exe", "$la\BraveSoftware\Brave-Browser\Application\brave.exe") },
+    @{ Name = 'Brave Beta'; Paths = @("$pf\BraveSoftware\Brave-Browser-Beta\Application\brave.exe", "$pf86\BraveSoftware\Brave-Browser-Beta\Application\brave.exe", "$la\BraveSoftware\Brave-Browser-Beta\Application\brave.exe") },
+    @{ Name = 'Brave Nightly'; Paths = @("$pf\BraveSoftware\Brave-Browser-Nightly\Application\brave.exe", "$pf86\BraveSoftware\Brave-Browser-Nightly\Application\brave.exe", "$la\BraveSoftware\Brave-Browser-Nightly\Application\brave.exe") },
+    @{ Name = 'Vivaldi'; Paths = @("$la\Vivaldi\Application\vivaldi.exe", "$pf\Vivaldi\Application\vivaldi.exe", "$pf86\Vivaldi\Application\vivaldi.exe") },
+    @{ Name = 'Vivaldi Snapshot'; Paths = @("$la\Vivaldi Snapshot\Application\vivaldi.exe", "$pf\Vivaldi Snapshot\Application\vivaldi.exe") },
+    @{ Name = 'Opera'; Paths = @("$la\Programs\Opera\opera.exe", "$pf\Opera\opera.exe", "$pf86\Opera\opera.exe", "$la\Programs\Opera\launcher.exe") },
+    @{ Name = 'Opera GX'; Paths = @("$la\Programs\Opera GX\opera.exe", "$pf\Opera GX\opera.exe", "$pf86\Opera GX\opera.exe", "$la\Programs\Opera GX\launcher.exe") },
+    @{ Name = 'Opera Beta'; Paths = @("$la\Programs\Opera beta\opera.exe", "$pf\Opera beta\opera.exe") },
+    @{ Name = 'Opera Developer'; Paths = @("$la\Programs\Opera developer\opera.exe", "$pf\Opera developer\opera.exe") },
+    @{ Name = 'Opera Air'; Paths = @("$la\Programs\Opera Air\opera.exe", "$pf\Opera Air\opera.exe") },
+    @{ Name = 'Opera Neon'; Paths = @("$la\Programs\Opera Neon\opera.exe", "$pf\Opera Neon\opera.exe") },
+    @{ Name = 'Chromium'; Paths = @("$pf\Chromium\Application\chrome.exe", "$pf86\Chromium\Application\chrome.exe", "$la\Chromium\Application\chrome.exe", "$pf\Chromium\chrome.exe", "$la\Chromium\chrome.exe") },
+    @{ Name = 'Ungoogled Chromium'; Paths = @("$pf\Ungoogled Chromium\chrome.exe", "$la\Ungoogled Chromium\chrome.exe", "$pf\ungoogled-chromium\chrome.exe", "$la\ungoogled-chromium\chrome.exe", "$pf\Chromium\Application\chrome.exe") },
+    @{ Name = 'Thorium'; Paths = @("$la\Thorium\Application\thorium.exe", "$pf\Thorium\Application\thorium.exe", "$pf86\Thorium\Application\thorium.exe", "$la\Programs\Thorium\thorium.exe") },
+    @{ Name = 'Supermium'; Paths = @("$pf\Supermium\chrome.exe", "$pf86\Supermium\chrome.exe", "$la\Supermium\chrome.exe") },
+    @{ Name = 'Cromite'; Paths = @("$pf\Cromite\chrome.exe", "$la\Cromite\chrome.exe", "$la\Programs\Cromite\chrome.exe") },
+    @{ Name = 'Helium'; Paths = @("$la\imput\Helium\Application\chrome.exe", "$pf\imput\Helium\Application\chrome.exe", "$la\Programs\Helium\helium.exe", "$pf\Helium\helium.exe", "$la\Helium\Application\helium.exe") },
+    @{ Name = 'Iridium'; Paths = @("$pf\Iridium\iridium.exe", "$pf86\Iridium\iridium.exe", "$la\Iridium\iridium.exe") },
+    @{ Name = 'SRWare Iron'; Paths = @("$pf\SRWare Iron (64-Bit)\chrome.exe", "$pf\SRWare Iron\chrome.exe", "$pf86\SRWare Iron\chrome.exe", "$la\SRWare Iron\chrome.exe") },
+    @{ Name = 'Yandex Browser'; Paths = @("$la\Yandex\YandexBrowser\Application\browser.exe", "$pf\Yandex\YandexBrowser\Application\browser.exe", "$pf86\Yandex\YandexBrowser\Application\browser.exe") },
+    @{ Name = 'Yandex Browser Beta'; Paths = @("$la\Yandex\YandexBrowser Beta\Application\browser.exe", "$pf\Yandex\YandexBrowser Beta\Application\browser.exe") },
+    @{ Name = 'Naver Whale'; Paths = @("$pf\Naver\Naver Whale\Application\whale.exe", "$pf86\Naver\Naver Whale\Application\whale.exe", "$la\Naver\Naver Whale\Application\whale.exe") },
+    @{ Name = 'Samsung Internet'; Paths = @("$pf\Samsung\Samsung Internet\Application\samsunginternet.exe", "$la\Samsung\Samsung Internet\Application\samsunginternet.exe") },
+    @{ Name = 'Cent Browser'; Paths = @("$la\CentBrowser\Application\chrome.exe", "$pf\CentBrowser\Application\chrome.exe", "$pf86\CentBrowser\Application\chrome.exe") },
+    @{ Name = 'Slimjet'; Paths = @("$pf\Slimjet\slimjet.exe", "$pf86\Slimjet\slimjet.exe", "$la\Slimjet\slimjet.exe") },
+    @{ Name = 'Coc Coc'; Paths = @("$pf\CocCoc\Browser\Application\browser.exe", "$pf86\CocCoc\Browser\Application\browser.exe", "$la\CocCoc\Browser\Application\browser.exe") },
+    @{ Name = 'Avast Secure Browser'; Paths = @("$pf\AVAST Software\Browser\Application\AvastBrowser.exe", "$pf86\AVAST Software\Browser\Application\AvastBrowser.exe", "$la\AVAST Software\Browser\Application\AvastBrowser.exe") },
+    @{ Name = 'AVG Secure Browser'; Paths = @("$pf\AVG\Browser\Application\AVGBrowser.exe", "$pf86\AVG\Browser\Application\AVGBrowser.exe", "$la\AVG\Browser\Application\AVGBrowser.exe") },
+    @{ Name = 'CCleaner Browser'; Paths = @("$pf\CCleaner Browser\Application\CCleanerBrowser.exe", "$pf86\CCleaner Browser\Application\CCleanerBrowser.exe") },
+    @{ Name = 'Norton Private Browser'; Paths = @("$pf\Norton\Browser\Application\NortonBrowser.exe", "$pf86\Norton\Browser\Application\NortonBrowser.exe", "$la\Norton\Browser\Application\NortonBrowser.exe") },
+    @{ Name = 'Comodo Dragon'; Paths = @("$pf\Comodo\Dragon\dragon.exe", "$pf86\Comodo\Dragon\dragon.exe") },
+    @{ Name = 'Epic Privacy Browser'; Paths = @("$la\Epic Privacy Browser\Installer\epic.exe", "$la\Epic Privacy Browser\epic.exe", "$pf\Epic Privacy Browser\epic.exe") },
+    @{ Name = 'Ghost Browser'; Paths = @("$la\GhostBrowser\Application\ghost.exe", "$pf\GhostBrowser\Application\ghost.exe") },
+    @{ Name = 'Zoho Ulaa'; Paths = @("$la\Zoho\Ulaa\Application\ulaa.exe", "$pf\Zoho\Ulaa\Application\ulaa.exe", "$pf86\Zoho\Ulaa\Application\ulaa.exe") },
+    @{ Name = 'Sidekick'; Paths = @("$la\Sidekick\Application\sidekick.exe", "$pf\Sidekick\Application\sidekick.exe", "$la\Programs\Sidekick\sidekick.exe") },
+    @{ Name = 'Wavebox'; Paths = @("$la\WaveboxApp\Application\wavebox.exe", "$pf\WaveboxApp\Application\wavebox.exe", "$pf\Wavebox\wavebox.exe", "$la\Programs\Wavebox\wavebox.exe") },
+    @{ Name = 'Shift'; Paths = @("$la\Programs\shift\Shift.exe", "$pf\Shift\Shift.exe") },
+    @{ Name = 'Blisk'; Paths = @("$la\Blisk\Application\blisk.exe", "$pf\Blisk\Application\blisk.exe", "$pf86\Blisk\Application\blisk.exe") },
+    @{ Name = 'Polypane'; Paths = @("$la\Programs\Polypane\Polypane.exe", "$pf\Polypane\Polypane.exe") },
+    @{ Name = 'Island'; Paths = @("$pf\Island\Island\Application\island.exe", "$la\Island\Island\Application\island.exe") },
+    @{ Name = 'Perplexity Comet'; Paths = @("$la\Perplexity\Comet\Application\comet.exe", "$pf\Perplexity\Comet\Application\comet.exe") },
+    @{ Name = 'Dia'; Paths = @("$la\Dia\Application\Dia.exe", "$pf\Dia\Application\Dia.exe", "$la\Microsoft\WindowsApps\Dia.exe") },
+    @{ Name = 'Arc'; Paths = @("$la\Arc\Application\Arc.exe", "$pf\Arc\Application\Arc.exe", "$la\Microsoft\WindowsApps\Arc.exe") },
+    @{ Name = 'Tempest Browser'; Paths = @("$la\Tempest\Browser\Application\tempest.exe", "$pf\Tempest\Browser\Application\tempest.exe") },
+    @{ Name = 'Aloha Browser'; Paths = @("$pf\Aloha Mobile\Aloha\aloha.exe", "$la\Aloha Mobile\Aloha\aloha.exe", "$pf86\Aloha Mobile\Aloha\aloha.exe") },
+    @{ Name = 'Viasat Browser'; Paths = @("$pf\Viasat\Viasat Browser\Application\viasatbrowser.exe", "$la\Viasat\Viasat Browser\Application\viasatbrowser.exe") },
+    @{ Name = 'Colibri'; Paths = @("$pf\Colibri\colibri.exe", "$la\Colibri\colibri.exe") },
+    @{ Name = 'Catsxp'; Paths = @("$pf\CatsxpSoftware\Catsxp-Browser\Application\catsxp.exe", "$la\CatsxpSoftware\Catsxp-Browser\Application\catsxp.exe") },
+    @{ Name = 'Twinkstar'; Paths = @("$pf\Twinkstar\twinkstar.exe", "$la\Twinkstar\twinkstar.exe", "$pf86\Twinkstar\twinkstar.exe") },
+    @{ Name = 'Kinza'; Paths = @("$la\Kinza\Application\kinza.exe", "$pf\Kinza\Application\kinza.exe", "$pf86\Kinza\Application\kinza.exe") },
+    @{ Name = 'Sleipnir'; Paths = @("$pf\Fenrir Inc\Sleipnir5\bin\sleipnir.exe", "$pf86\Fenrir Inc\Sleipnir5\bin\sleipnir.exe") },
+    @{ Name = 'Maxthon'; Paths = @("$la\Maxthon\Application\Maxthon.exe", "$pf\Maxthon\Application\Maxthon.exe", "$pf86\Maxthon\Application\Maxthon.exe") },
+    @{ Name = 'QQ Browser'; Paths = @("$pf\Tencent\QQBrowser\QQBrowser.exe", "$pf86\Tencent\QQBrowser\QQBrowser.exe", "$la\Tencent\QQBrowser\QQBrowser.exe") },
+    @{ Name = '360 Secure Browser'; Paths = @("$roam\360se6\Application\360se.exe", "$la\360\360se6\Application\360se.exe", "$pf86\360\360se6\Application\360se.exe") },
+    @{ Name = '360 Extreme Browser'; Paths = @("$la\360Chrome\Chrome\Application\360chrome.exe", "$pf86\360\360Chrome\Chrome\Application\360chrome.exe", "$la\360ChromeX\Chrome\Application\360ChromeX.exe") },
+    @{ Name = 'Sogou Explorer'; Paths = @("$pf86\Sogou\SogouExplorer\SogouExplorer.exe", "$la\Sogou\SogouExplorer\SogouExplorer.exe") },
+    @{ Name = 'UC Browser'; Paths = @("$pf86\UCBrowser\Application\UCBrowser.exe", "$la\UCBrowser\Application\UCBrowser.exe") },
+    @{ Name = 'Baidu Browser'; Paths = @("$pf86\baidubrowser\baidubrowser.exe", "$la\baidubrowser\baidubrowser.exe") },
+    @{ Name = '2345 Explorer'; Paths = @("$pf86\2345Soft\2345Explorer\2345Explorer.exe", "$la\2345Soft\2345Explorer\2345Explorer.exe") },
+    @{ Name = 'Liebao'; Paths = @("$pf86\liebao\liebao.exe", "$la\liebao\liebao.exe") },
+    @{ Name = 'Mail.Ru Atom'; Paths = @("$la\Mail.Ru\Atom\Application\atom.exe", "$pf\Mail.Ru\Atom\Application\atom.exe") },
+    @{ Name = 'Torch'; Paths = @("$la\Torch\Application\torch.exe", "$pf86\Torch\Application\torch.exe") },
+    @{ Name = 'Orbitum'; Paths = @("$la\Orbitum\Application\orbitum.exe", "$pf86\Orbitum\Application\orbitum.exe") },
+    @{ Name = 'Qianxin Browser'; Paths = @("$pf\Qianxin\SafeBrowser\Application\qaxbrowser.exe", "$pf86\Qianxin\SafeBrowser\Application\qaxbrowser.exe") },
+    @{ Name = 'CryptoTab Browser'; Paths = @("$la\CryptoTab Browser\Application\browser.exe", "$pf\CryptoTab Browser\Application\browser.exe", "$pf86\CryptoTab Browser\Application\browser.exe") },
+    @{ Name = 'Herond'; Paths = @("$la\HerondLabs\Herond-Browser\Application\herond.exe", "$pf\HerondLabs\Herond-Browser\Application\herond.exe") },
+    @{ Name = 'Mises Browser'; Paths = @("$la\Mises\Application\mises.exe", "$pf\Mises\Application\mises.exe") },
+    @{ Name = 'Chedot'; Paths = @("$la\Chedot\Application\chedot.exe", "$pf86\Chedot\Application\chedot.exe") },
+    @{ Name = 'Coowon'; Paths = @("$la\Coowon\Coowon\Application\coowon.exe", "$pf86\Coowon\Coowon\Application\coowon.exe") },
+    @{ Name = 'DCBrowser'; Paths = @("$la\DCBrowser\Application\DCBrowser.exe", "$pf86\DCBrowser\Application\DCBrowser.exe") },
+    @{ Name = 'Chrome (ProgramData)'; Paths = @("$pd\Google\Chrome\Application\chrome.exe") }
   )
-  foreach ($path in $candidates) {
-    if ($path -and (Test-Path -LiteralPath $path)) { return $path }
+
+  foreach ($entry in $candidates) {
+    foreach ($path in $entry.Paths) {
+      if ($path -and $path -notmatch '^\\' -and (Test-Path -LiteralPath $path -PathType Leaf)) {
+        return [PSCustomObject]@{ Name = $entry.Name; Path = $path }
+      }
+    }
   }
-  $cmd = Get-Command msedge.exe -ErrorAction SilentlyContinue
-  if ($cmd) { return $cmd.Source }
+
+  $regExes = @(
+    @{ Name = 'Microsoft Edge'; Exe = 'msedge.exe' },
+    @{ Name = 'Google Chrome'; Exe = 'chrome.exe' },
+    @{ Name = 'Brave'; Exe = 'brave.exe' },
+    @{ Name = 'Vivaldi'; Exe = 'vivaldi.exe' },
+    @{ Name = 'Opera'; Exe = 'opera.exe' },
+    @{ Name = 'Thorium'; Exe = 'thorium.exe' },
+    @{ Name = 'Helium'; Exe = 'helium.exe' },
+    @{ Name = 'Iridium'; Exe = 'iridium.exe' },
+    @{ Name = 'Yandex / Coc Coc'; Exe = 'browser.exe' },
+    @{ Name = 'Naver Whale'; Exe = 'whale.exe' },
+    @{ Name = 'Samsung Internet'; Exe = 'samsunginternet.exe' },
+    @{ Name = 'Slimjet'; Exe = 'slimjet.exe' },
+    @{ Name = 'Avast Secure Browser'; Exe = 'AvastBrowser.exe' },
+    @{ Name = 'AVG Secure Browser'; Exe = 'AVGBrowser.exe' },
+    @{ Name = 'CCleaner Browser'; Exe = 'CCleanerBrowser.exe' },
+    @{ Name = 'Norton Private Browser'; Exe = 'NortonBrowser.exe' },
+    @{ Name = 'Comodo Dragon'; Exe = 'dragon.exe' },
+    @{ Name = 'Epic Privacy Browser'; Exe = 'epic.exe' },
+    @{ Name = 'Ghost Browser'; Exe = 'ghost.exe' },
+    @{ Name = 'Zoho Ulaa'; Exe = 'ulaa.exe' },
+    @{ Name = 'Sidekick'; Exe = 'sidekick.exe' },
+    @{ Name = 'Wavebox'; Exe = 'wavebox.exe' },
+    @{ Name = 'Shift'; Exe = 'Shift.exe' },
+    @{ Name = 'Blisk'; Exe = 'blisk.exe' },
+    @{ Name = 'Polypane'; Exe = 'Polypane.exe' },
+    @{ Name = 'Island'; Exe = 'island.exe' },
+    @{ Name = 'Perplexity Comet'; Exe = 'comet.exe' },
+    @{ Name = 'Dia'; Exe = 'Dia.exe' },
+    @{ Name = 'Arc'; Exe = 'Arc.exe' },
+    @{ Name = 'Tempest Browser'; Exe = 'tempest.exe' },
+    @{ Name = 'Aloha Browser'; Exe = 'aloha.exe' },
+    @{ Name = 'Viasat Browser'; Exe = 'viasatbrowser.exe' },
+    @{ Name = 'Colibri'; Exe = 'colibri.exe' },
+    @{ Name = 'Catsxp'; Exe = 'catsxp.exe' },
+    @{ Name = 'Twinkstar'; Exe = 'twinkstar.exe' },
+    @{ Name = 'Kinza'; Exe = 'kinza.exe' },
+    @{ Name = 'Sleipnir'; Exe = 'sleipnir.exe' },
+    @{ Name = 'Maxthon'; Exe = 'Maxthon.exe' },
+    @{ Name = 'QQ Browser'; Exe = 'QQBrowser.exe' },
+    @{ Name = '360 Secure Browser'; Exe = '360se.exe' },
+    @{ Name = '360 Extreme Browser'; Exe = '360chrome.exe' },
+    @{ Name = '360 Extreme Browser X'; Exe = '360ChromeX.exe' },
+    @{ Name = 'Sogou Explorer'; Exe = 'SogouExplorer.exe' },
+    @{ Name = 'UC Browser'; Exe = 'UCBrowser.exe' },
+    @{ Name = 'Baidu Browser'; Exe = 'baidubrowser.exe' },
+    @{ Name = '2345 Explorer'; Exe = '2345Explorer.exe' },
+    @{ Name = 'Liebao'; Exe = 'liebao.exe' },
+    @{ Name = 'Mail.Ru Atom'; Exe = 'atom.exe' },
+    @{ Name = 'Torch'; Exe = 'torch.exe' },
+    @{ Name = 'Orbitum'; Exe = 'orbitum.exe' },
+    @{ Name = 'Qianxin Browser'; Exe = 'qaxbrowser.exe' },
+    @{ Name = 'CryptoTab Browser'; Exe = 'cryptotabbrowser.exe' },
+    @{ Name = 'Herond'; Exe = 'herond.exe' },
+    @{ Name = 'Mises Browser'; Exe = 'mises.exe' },
+    @{ Name = 'Chedot'; Exe = 'chedot.exe' },
+    @{ Name = 'Coowon'; Exe = 'coowon.exe' },
+    @{ Name = 'DCBrowser'; Exe = 'DCBrowser.exe' },
+    @{ Name = 'Baidu Spark'; Exe = 'spark.exe' },
+    @{ Name = 'Prisma Access Browser'; Exe = 'pab.exe' }
+  )
+
+  $exeLookup = @{}
+  foreach ($rk in $regExes) {
+    $exeLookup[$rk.Exe.ToLowerInvariant()] = $rk.Name
+  }
+
+  foreach ($rk in $regExes) {
+    foreach ($root in @('HKLM:', 'HKCU:')) {
+      $key = "$root\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\$($rk.Exe)"
+      if (Test-Path -LiteralPath $key) {
+        try {
+          $val = [string](Get-ItemProperty -LiteralPath $key).'(default)'
+          $val = $val.Trim().Trim('"')
+          if ($val -and (Test-Path -LiteralPath $val -PathType Leaf)) {
+            return [PSCustomObject]@{ Name = $rk.Name; Path = $val }
+          }
+        } catch {}
+      }
+    }
+  }
+
+  foreach ($root in @('HKLM:', 'HKCU:')) {
+    $smiRoot = "$root\SOFTWARE\Clients\StartMenuInternet"
+    if (-not (Test-Path -LiteralPath $smiRoot)) { continue }
+    $items = Get-ChildItem -LiteralPath $smiRoot -ErrorAction SilentlyContinue
+    foreach ($item in $items) {
+      $cmdKey = Join-Path $item.PSPath 'shell\open\command'
+      if (-not (Test-Path -LiteralPath $cmdKey)) { continue }
+      try {
+        $rawCmd = [string](Get-ItemProperty -LiteralPath $cmdKey).'(default)'
+        $exePath = ''
+        if ($rawCmd -match '^\s*"([^"]+\.exe)"') { $exePath = $matches[1] }
+        elseif ($rawCmd -match '^\s*([^\s]+\.exe)') { $exePath = $matches[1] }
+        if ($exePath -and (Test-Path -LiteralPath $exePath -PathType Leaf)) {
+          $leaf = [System.IO.Path]::GetFileName($exePath).ToLowerInvariant()
+          if ($exeLookup.ContainsKey($leaf)) {
+            return [PSCustomObject]@{ Name = $exeLookup[$leaf]; Path = $exePath }
+          }
+        }
+      } catch {}
+    }
+  }
+
+  foreach ($rk in $regExes) {
+    $cmd = Get-Command $rk.Exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($cmd -and $cmd.Source -and (Test-Path -LiteralPath $cmd.Source -PathType Leaf)) {
+      return [PSCustomObject]@{ Name = $rk.Name; Path = $cmd.Source }
+    }
+  }
+
+  $globPatterns = @(
+    @{ Name = 'Chromium (Scoop)'; Pattern = "$up\scoop\apps\*\current\chrome.exe" },
+    @{ Name = 'Brave (Scoop)'; Pattern = "$up\scoop\apps\brave*\current\brave.exe" },
+    @{ Name = 'Vivaldi (Scoop)'; Pattern = "$up\scoop\apps\vivaldi*\current\vivaldi.exe" },
+    @{ Name = 'Thorium (Scoop)'; Pattern = "$up\scoop\apps\thorium*\current\thorium.exe" },
+    @{ Name = 'Helium (Scoop)'; Pattern = "$up\scoop\apps\helium*\current\*.exe" },
+    @{ Name = 'Opera (Scoop)'; Pattern = "$up\scoop\apps\opera*\current\opera.exe" },
+    @{ Name = 'Chromium (Playwright)'; Pattern = "$la\ms-playwright\chromium*\chrome-win*\chrome.exe" },
+    @{ Name = 'Chrome (Puppeteer)'; Pattern = "$up\.cache\puppeteer\chrome\*\*\chrome.exe" },
+    @{ Name = 'Arc (WindowsApps)'; Pattern = "$pf\WindowsApps\TheBrowserCompany.Arc*\Arc.exe" },
+    @{ Name = 'Chromium (Local)'; Pattern = "$la\chromium*\chrome-win*\chrome.exe" }
+  )
+  foreach ($gp in $globPatterns) {
+    if (-not $gp.Pattern -or $gp.Pattern -match '^\\') { continue }
+    try {
+      $found = Get-Item -Path $gp.Pattern -ErrorAction SilentlyContinue | Select-Object -First 1
+      if ($found -and $found.FullName -and $exeLookup.ContainsKey($found.Name.ToLowerInvariant())) {
+        return [PSCustomObject]@{ Name = $gp.Name; Path = $found.FullName }
+      }
+    } catch {}
+  }
+
   return $null
 }
 
@@ -181,11 +401,11 @@ if (-not (Test-Path -LiteralPath $sessionsRoot)) {
   exit 1
 }
 
-$edgePath = Find-EdgeExecutable
-if (-not $edgePath) {
-  Write-Host 'Microsoft Edge was not found. Install Microsoft Edge to export PDFs.' -ForegroundColor Red
-  Read-Host 'Press Enter to exit'
-  exit 1
+$pdfBrowser = Find-PdfBrowser
+if (-not $pdfBrowser) {
+  Write-Host 'No Chromium browser (Edge/Chrome/Brave/Vivaldi) found.' -ForegroundColor Yellow
+  Write-Host 'Chats will export as standalone printable HTML instead (press Ctrl+P to save PDF).' -ForegroundColor DarkGray
+  Start-Sleep -Milliseconds 1200
 }
 
 $indexTitles = @{}
@@ -364,17 +584,24 @@ while ($true) {
 
   $chosen = $visible[$idx - 1]
   $dlg = New-Object System.Windows.Forms.SaveFileDialog
-  $dlg.Title = 'Save Folio PDF'
-  $dlg.Filter = 'PDF Document (*.pdf)|*.pdf'
-  $dlg.FileName = (Sanitize-Name $chosen.Title) + '.pdf'
+  if ($pdfBrowser) {
+    $dlg.Title = 'Save Folio PDF'
+    $dlg.Filter = 'PDF Document (*.pdf)|*.pdf|Printable HTML (*.html)|*.html'
+    $dlg.FileName = (Sanitize-Name $chosen.Title) + '.pdf'
+  } else {
+    $dlg.Title = 'Save Printable Folio HTML'
+    $dlg.Filter = 'Printable HTML (*.html)|*.html'
+    $dlg.FileName = (Sanitize-Name $chosen.Title) + '.html'
+  }
   $dlg.InitialDirectory = [Environment]::GetFolderPath('MyDocuments')
 
   if ($dlg.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) {
     continue
   }
 
-  $pdfPath = $dlg.FileName
-  $tmpHtml = Join-Path $env:TEMP ('transcript-' + [Guid]::NewGuid().ToString('N') + '.html')
+  $outPath = $dlg.FileName
+  $saveAsHtml = $outPath.ToLower().EndsWith('.html') -or (-not $pdfBrowser)
+  $tmpHtml = if ($saveAsHtml) { $outPath } else { Join-Path $env:TEMP ('folio-' + [Guid]::NewGuid().ToString('N') + '.html') }
 
   $cards = New-Object System.Text.StringBuilder
   $msgNum = 0
@@ -438,17 +665,25 @@ while ($true) {
 "@
 
   [System.IO.File]::WriteAllText($tmpHtml, $html, [System.Text.Encoding]::UTF8)
-  Write-Host 'Rendering PDF via Microsoft Edge headless ...' -ForegroundColor Gray
-  $fileUri = ([System.Uri]$tmpHtml).AbsoluteUri
-  & $edgePath --headless --disable-gpu --no-pdf-header-footer ("--print-to-pdf=" + $pdfPath) $fileUri | Out-Null
-  Start-Sleep -Milliseconds 300
-  Remove-Item -LiteralPath $tmpHtml -ErrorAction SilentlyContinue
 
-  if (Test-Path -LiteralPath $pdfPath) {
+  if ($saveAsHtml) {
     Write-Host ''
-    Write-Host "Saved PDF to: $pdfPath" -ForegroundColor Green
+    Write-Host "Saved printable HTML to: $tmpHtml" -ForegroundColor Green
+    Write-Host 'Opening in your default browser — press Ctrl+P to save as PDF.' -ForegroundColor Gray
+    Start-Process $tmpHtml
   } else {
-    Write-Host 'Export did not produce a PDF file.' -ForegroundColor Red
+    Write-Host ("Rendering PDF via {0} headless ..." -f $pdfBrowser.Name) -ForegroundColor Gray
+    $fileUri = ([System.Uri]$tmpHtml).AbsoluteUri
+    & $pdfBrowser.Path --headless --disable-gpu --no-pdf-header-footer ("--print-to-pdf=" + $outPath) $fileUri | Out-Null
+    Start-Sleep -Milliseconds 300
+    Remove-Item -LiteralPath $tmpHtml -ErrorAction SilentlyContinue
+
+    if (Test-Path -LiteralPath $outPath) {
+      Write-Host ''
+      Write-Host "Saved PDF to: $outPath" -ForegroundColor Green
+    } else {
+      Write-Host 'Export did not produce a PDF file.' -ForegroundColor Red
+    }
   }
   Read-Host 'Press Enter to return to session list'
 }
