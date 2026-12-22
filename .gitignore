@@ -9,3 +9,4 @@ coverage/
 *.example
 /public/assets/aistudio
 *.exe
+/.aistudio/artifacts/brain

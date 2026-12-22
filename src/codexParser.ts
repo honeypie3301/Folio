@@ -151,11 +151,20 @@ function extractMessageParts(
     return { text: textParts.join(''), images };
   }
 
-  if (!Array.isArray(rawContent)) {
-    return { text: '', images };
+  let partsList: unknown[] | null = Array.isArray(rawContent) ? rawContent : null;
+  if (!partsList) {
+    const singleObj = asRecord(rawContent);
+    if (!singleObj) {
+      return { text: '', images };
+    }
+    if (Array.isArray(singleObj.parts)) {
+      partsList = singleObj.parts;
+    } else {
+      partsList = [singleObj];
+    }
   }
 
-  for (const part of rawContent) {
+  for (const part of partsList) {
     if (typeof part === 'string') {
       textParts.push(part);
       continue;
@@ -167,7 +176,7 @@ function extractMessageParts(
     }
 
     const partType = typeof obj.type === 'string' ? obj.type.toLowerCase() : '';
-    if (partType === 'local_image' || partType === 'image') {
+    if (partType === 'local_image' || partType === 'image' || partType === 'input_image') {
       const imgPath =
         (typeof obj.path === 'string' && obj.path) ||
         (typeof obj.image_url === 'string' && obj.image_url) ||
@@ -182,6 +191,17 @@ function extractMessageParts(
 
     if (typeof obj.text === 'string' && obj.text.length > 0) {
       textParts.push(obj.text);
+      continue;
+    }
+
+    const textObj = asRecord(obj.text);
+    if (textObj && typeof textObj.value === 'string' && textObj.value.length > 0) {
+      textParts.push(textObj.value);
+      continue;
+    }
+
+    if (typeof obj.content === 'string' && obj.content.length > 0) {
+      textParts.push(obj.content);
     }
   }
 
@@ -266,7 +286,44 @@ function isInjectedPromptWrapper(text: string): boolean {
 
 function extractSimpleText(value: unknown): string {
   if (typeof value === 'string') return value.trim();
+  const rec = asRecord(value);
+  if (rec) {
+    if (typeof rec.value === 'string') return rec.value.trim();
+    if (typeof rec.text === 'string') return rec.text.trim();
+  }
   return '';
+}
+
+function extractFallbackTimestampFromPath(filePath: string): { iso: string; ms: number } {
+  const normalized = filePath.replace(/\\/g, '/');
+  const rollMatch = normalized.match(/(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})/);
+  if (rollMatch) {
+    const [, y, m, d, hh, mm, ss] = rollMatch;
+    const ms = new Date(Number(y), Number(m) - 1, Number(d), Number(hh), Number(mm), Number(ss)).getTime();
+    if (Number.isFinite(ms) && ms > 0) {
+      return { iso: `${y}-${m}-${d}T${hh}:${mm}:${ss}`, ms };
+    }
+  }
+  const dirMatch = normalized.match(/(?:^|\/)(\d{4})\/(\d{2})\/(\d{2})(?:\/|$)/);
+  if (dirMatch) {
+    const [, y, m, d] = dirMatch;
+    const ms = new Date(Number(y), Number(m) - 1, Number(d), 0, 0, 0).getTime();
+    if (Number.isFinite(ms) && ms > 0) {
+      return { iso: `${y}-${m}-${d}T00:00:00`, ms };
+    }
+  }
+  return { iso: '', ms: 0 };
+}
+
+function hasBothRoles(turns: PendingTurn[]): boolean {
+  let hasUser = false;
+  let hasAssistant = false;
+  for (const turn of turns) {
+    if (turn.role === 'user') hasUser = true;
+    else if (turn.role === 'assistant') hasAssistant = true;
+    if (hasUser && hasAssistant) return true;
+  }
+  return false;
 }
 
 function extractFallbackImages(rawImages: unknown, imageUrls?: Map<string, string>): CodexImagePart[] {
@@ -385,9 +442,11 @@ export function parseCodexFiles(
         line.indexOf('"AgentMessage"') === -1 &&
         line.indexOf('"user_message"') === -1 &&
         line.indexOf('"agent_message"') === -1 &&
-        (itemCompletedMessages.length > 0 ||
-          legacyEventMessages.length > 0 ||
-          line.indexOf('"message"') === -1)
+        line.indexOf('"assistant_message"') === -1 &&
+        line.indexOf('"input_message"') === -1 &&
+        line.indexOf('"output_message"') === -1 &&
+        line.indexOf('"message"') === -1 &&
+        line.indexOf('"role"') === -1
       ) {
         continue;
       }
@@ -410,8 +469,17 @@ export function parseCodexFiles(
       const lineTimestamp = typeof record.timestamp === 'string' ? record.timestamp : '';
       const lineTimestampMs = parseTimestampMs(record.timestamp);
 
-      // Very early Codex CLI sessions put metadata directly on line 1 without a type wrapper.
-      if (!lineType && typeof record.id === 'string' && record.id.trim() && !hasFileMeta) {
+      // Very early Codex CLI sessions put metadata directly on an early line without a type wrapper.
+      if (
+        !lineType &&
+        typeof record.id === 'string' &&
+        record.id.trim() &&
+        typeof record.role !== 'string' &&
+        record.record_type !== 'message' &&
+        record.content === undefined &&
+        record.message === undefined &&
+        !hasFileMeta
+      ) {
         currentThreadId = record.id.trim();
         const metaTs = typeof record.timestamp === 'string' ? record.timestamp : '';
         hasFileMeta = true;
@@ -456,15 +524,21 @@ export function parseCodexFiles(
 
           const itemType = typeof item.type === 'string' ? item.type : '';
           let role: MessageRole | null = null;
-          if (itemType === 'UserMessage') {
+          if (itemType === 'UserMessage' || itemType === 'user_message') {
             role = 'user';
-          } else if (itemType === 'AgentMessage') {
+          } else if (itemType === 'AgentMessage' || itemType === 'agent_message' || itemType === 'assistant_message') {
             role = 'assistant';
           } else {
             continue;
           }
 
-          const { text, images } = extractMessageParts(item.content, imageUrls);
+          const extracted = extractMessageParts(item.content, imageUrls);
+          const text = extracted.text || extractSimpleText(item.text) || extractSimpleText(item.message);
+          const images = [
+            ...extracted.images,
+            ...extractFallbackImages(item.images, imageUrls),
+            ...extractFallbackImages(item.local_images, imageUrls),
+          ];
           if (!text && images.length === 0) continue;
 
           const itemId = typeof item.id === 'string' ? item.id : '';
@@ -485,13 +559,22 @@ export function parseCodexFiles(
           continue;
         }
 
-        if (payloadType === 'user_message' || payloadType === 'agent_message') {
-          const role: MessageRole = payloadType === 'user_message' ? 'user' : 'assistant';
+        if (
+          payloadType === 'user_message' ||
+          payloadType === 'agent_message' ||
+          payloadType === 'assistant_message' ||
+          payloadType === 'UserMessage' ||
+          payloadType === 'AgentMessage'
+        ) {
+          const role: MessageRole =
+            payloadType === 'user_message' || payloadType === 'UserMessage' ? 'user' : 'assistant';
+          const extracted = extractMessageParts(payload.content, imageUrls);
           const text =
             extractSimpleText(payload.message) ||
             extractSimpleText(payload.text) ||
-            extractMessageParts(payload.content, imageUrls).text;
+            extracted.text;
           const images = [
+            ...extracted.images,
             ...extractFallbackImages(payload.images, imageUrls),
             ...extractFallbackImages(payload.local_images, imageUrls),
           ];
@@ -514,11 +597,96 @@ export function parseCodexFiles(
         continue;
       }
 
-      if (lineType === 'response_item' && payload && payload.type === 'message') {
-        const rawRole = typeof payload.role === 'string' ? payload.role.toLowerCase() : '';
+      if (lineType === 'item.completed') {
+        const item = asRecord(record.item);
+        if (item) {
+          const itemType = typeof item.type === 'string' ? item.type : '';
+          const role: MessageRole | null =
+            itemType === 'UserMessage' || itemType === 'user_message'
+              ? 'user'
+              : itemType === 'AgentMessage' || itemType === 'agent_message' || itemType === 'assistant_message'
+                ? 'assistant'
+                : null;
+          if (role) {
+            const extracted = extractMessageParts(item.content, imageUrls);
+            const text = extractSimpleText(item.text) || extractSimpleText(item.message) || extracted.text;
+            const images = [
+              ...extracted.images,
+              ...extractFallbackImages(item.images, imageUrls),
+              ...extractFallbackImages(item.local_images, imageUrls),
+            ];
+            if (text || images.length > 0) {
+              itemCompletedMessages.push({
+                itemId: typeof item.id === 'string' ? item.id : '',
+                role,
+                timestamp: lineTimestamp,
+                timestampMs: lineTimestampMs,
+                text,
+                images,
+              });
+            }
+            continue;
+          }
+        }
+      }
+
+      if (
+        lineType === 'user_message' ||
+        lineType === 'agent_message' ||
+        lineType === 'assistant_message' ||
+        lineType === 'UserMessage' ||
+        lineType === 'AgentMessage'
+      ) {
+        const role: MessageRole =
+          lineType === 'user_message' || lineType === 'UserMessage' ? 'user' : 'assistant';
+        const src = payload ?? record;
+        const extracted = extractMessageParts(src.content, imageUrls);
+        const text =
+          extractSimpleText(src.message) ||
+          extractSimpleText(src.text) ||
+          extracted.text;
+        const images = [
+          ...extracted.images,
+          ...extractFallbackImages(src.images, imageUrls),
+          ...extractFallbackImages(src.local_images, imageUrls),
+        ];
+        if (text || images.length > 0) {
+          legacyEventMessages.push({
+            itemId: typeof src.id === 'string' ? src.id : '',
+            role,
+            timestamp: (typeof src.timestamp === 'string' && src.timestamp) || lineTimestamp,
+            timestampMs: parseTimestampMs(src.timestamp) || lineTimestampMs,
+            text,
+            images,
+          });
+        }
+        continue;
+      }
+
+      if (lineType === 'response_item' && payload) {
+        const payloadType = typeof payload.type === 'string' ? payload.type.toLowerCase() : '';
+        if (
+          payloadType &&
+          payloadType !== 'message' &&
+          payloadType !== 'input_message' &&
+          payloadType !== 'output_message'
+        ) {
+          continue;
+        }
+        let rawRole = typeof payload.role === 'string' ? payload.role.toLowerCase() : '';
+        if (!rawRole) {
+          if (payloadType === 'input_message') rawRole = 'user';
+          else if (payloadType === 'output_message') rawRole = 'assistant';
+        }
         if (rawRole !== 'user' && rawRole !== 'assistant') continue;
         const role: MessageRole = rawRole === 'user' ? 'user' : 'assistant';
-        const { text, images } = extractMessageParts(payload.content, imageUrls);
+        const extracted = extractMessageParts(payload.content ?? payload.text ?? payload.message, imageUrls);
+        const text = extracted.text || extractSimpleText(payload.text) || extractSimpleText(payload.message);
+        const images = [
+          ...extracted.images,
+          ...extractFallbackImages(payload.images, imageUrls),
+          ...extractFallbackImages(payload.local_images, imageUrls),
+        ];
         if (!text && images.length === 0) continue;
         if (role === 'user' && images.length === 0 && isInjectedPromptWrapper(text)) {
           continue;
@@ -537,11 +705,21 @@ export function parseCodexFiles(
         continue;
       }
 
-      if (lineType === 'message') {
+      if (
+        lineType === 'message' ||
+        (!lineType && typeof record.role === 'string') ||
+        record.record_type === 'message'
+      ) {
         const rawRole = typeof record.role === 'string' ? record.role.toLowerCase() : '';
         if (rawRole !== 'user' && rawRole !== 'assistant') continue;
         const role: MessageRole = rawRole === 'user' ? 'user' : 'assistant';
-        const { text, images } = extractMessageParts(record.content, imageUrls);
+        const extracted = extractMessageParts(record.content ?? record.text ?? record.message, imageUrls);
+        const text = extracted.text || extractSimpleText(record.text) || extractSimpleText(record.message);
+        const images = [
+          ...extracted.images,
+          ...extractFallbackImages(record.images, imageUrls),
+          ...extractFallbackImages(record.local_images, imageUrls),
+        ];
         if (!text && images.length === 0) continue;
         if (role === 'user' && images.length === 0 && isInjectedPromptWrapper(text)) {
           continue;
@@ -557,17 +735,47 @@ export function parseCodexFiles(
       }
     }
 
-    // Prefer clean event_msg streams; fall back to response_item / top-level messages
-    // for older Codex CLI sessions that did not emit event_msg turns.
+    // Prefer clean event_msg streams; merge complementary event turns or fall back to
+    // response_item / top-level messages when event streams are absent or incomplete.
+    const fallbackTurns =
+      responseItemMessages.length > 0 ? responseItemMessages : topLevelMessages;
     let pendingMessages: PendingTurn[];
     if (itemCompletedMessages.length > 0) {
-      pendingMessages = itemCompletedMessages;
+      if (
+        !hasBothRoles(itemCompletedMessages) &&
+        legacyEventMessages.length > 0 &&
+        !hasBothRoles(legacyEventMessages)
+      ) {
+        const hasItemUser = itemCompletedMessages.some((m) => m.role === 'user');
+        const hasItemAssistant = itemCompletedMessages.some((m) => m.role === 'assistant');
+        const complementary = legacyEventMessages.filter(
+          (m) => (m.role === 'user' && !hasItemUser) || (m.role === 'assistant' && !hasItemAssistant),
+        );
+        pendingMessages = [...itemCompletedMessages, ...complementary];
+      } else if (
+        !hasBothRoles(itemCompletedMessages) &&
+        hasBothRoles(legacyEventMessages) &&
+        legacyEventMessages.length > itemCompletedMessages.length
+      ) {
+        pendingMessages = legacyEventMessages;
+      } else if (
+        !hasBothRoles(itemCompletedMessages) &&
+        hasBothRoles(fallbackTurns) &&
+        fallbackTurns.length > itemCompletedMessages.length
+      ) {
+        pendingMessages = fallbackTurns;
+      } else {
+        pendingMessages = itemCompletedMessages;
+      }
     } else if (legacyEventMessages.length > 0) {
-      pendingMessages = legacyEventMessages;
-    } else if (responseItemMessages.length > 0) {
-      pendingMessages = responseItemMessages;
+      pendingMessages =
+        !hasBothRoles(legacyEventMessages) &&
+        hasBothRoles(fallbackTurns) &&
+        fallbackTurns.length > legacyEventMessages.length
+          ? fallbackTurns
+          : legacyEventMessages;
     } else {
-      pendingMessages = topLevelMessages;
+      pendingMessages = fallbackTurns;
     }
 
     const isFileSubagent = metaIsSubagent;
@@ -575,6 +783,12 @@ export function parseCodexFiles(
     const resolvedSessionId = isFileSubagent
       ? currentThreadId || currentSessionId || extractFallbackSessionId(file.name)
       : currentSessionId || currentThreadId || extractFallbackSessionId(file.name);
+
+    const pathFallbackTs = extractFallbackTimestampFromPath(displayFile);
+    if (!metaTimestampMs && pathFallbackTs.ms > 0) {
+      metaTimestampMs = pathFallbackTs.ms;
+      metaTimestamp = pathFallbackTs.iso;
+    }
 
     if (!hasFileMeta && pendingMessages.length === 0) {
       continue;
@@ -591,7 +805,7 @@ export function parseCodexFiles(
     if (currentThreadId) acc.memberIds.add(currentThreadId);
     if (!isFileSubagent && currentSessionId) acc.memberIds.add(currentSessionId);
 
-    if (hasFileMeta) {
+    if (hasFileMeta || pathFallbackTs.ms > 0) {
       if (metaCwd && !acc.cwd) acc.cwd = metaCwd;
       if (metaCliVersion && !acc.cliVersion) acc.cliVersion = metaCliVersion;
       if (isFileSubagent) {
@@ -659,7 +873,7 @@ export function parseCodexFiles(
       if (a.timestampMs !== b.timestampMs) {
         return a.timestampMs - b.timestampMs;
       }
-      return a.id.localeCompare(b.id);
+      return 0;
     });
 
     const partByFile = new Map<string, number>();

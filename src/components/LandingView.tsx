@@ -1,11 +1,37 @@
+import { useState, type MouseEvent } from 'react';
+import { ContextMenu, type ContextMenuEntry } from './ContextMenu';
+
 interface LandingViewProps {
   onDownload: () => void;
   onOpenWebApp: () => void;
 }
 
 export function LandingView({ onDownload, onOpenWebApp }: LandingViewProps) {
+  const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
+
+  const handleContextMenu = (e: MouseEvent<HTMLElement>) => {
+    e.preventDefault();
+    setMenuPos({ x: e.clientX, y: e.clientY });
+  };
+
+  const menuEntries: ContextMenuEntry[] = [
+    {
+      id: 'open-web',
+      label: 'Open Web App',
+      onSelect: onOpenWebApp,
+    },
+    {
+      id: 'download-app',
+      label: 'Download Windows App',
+      onSelect: onDownload,
+    },
+  ];
+
   return (
-    <main className="relative min-h-dvh w-full bg-black text-white flex flex-col items-center justify-center px-6 overflow-hidden select-none">
+    <main
+      onContextMenu={handleContextMenu}
+      className="relative min-h-dvh w-full bg-black text-white flex flex-col items-center justify-center px-6 overflow-hidden select-none"
+    >
       <div
         aria-hidden="true"
         className="pointer-events-none fixed inset-0 bg-quota-pattern"
@@ -37,6 +63,15 @@ export function LandingView({ onDownload, onOpenWebApp }: LandingViewProps) {
       <p className="animate-cta-in absolute bottom-6 inset-x-6 z-10 text-center text-neutral-500 text-xs tracking-wide">
         Export local Codex CLI chats into clean, readable PDFs.
       </p>
+
+      {menuPos ? (
+        <ContextMenu
+          x={menuPos.x}
+          y={menuPos.y}
+          entries={menuEntries}
+          onClose={() => setMenuPos(null)}
+        />
+      ) : null}
     </main>
   );
 }

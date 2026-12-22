@@ -54,7 +54,12 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const preventNativeContextMenu = (e: MouseEvent) => {
+      e.preventDefault();
+    };
+    document.addEventListener('contextmenu', preventNativeContextMenu);
     return () => {
+      document.removeEventListener('contextmenu', preventNativeContextMenu);
       revokePreviousImages();
     };
   }, [revokePreviousImages]);

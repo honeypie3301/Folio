@@ -10,9 +10,34 @@ if (-not $batPath -or -not (Test-Path -LiteralPath $batPath)) {
   throw 'Launcher script path was not provided.'
 }
 
-$outDir = Split-Path -Parent $batPath
+$outDir = $null
+try {
+  $regPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders'
+  $regGuid = '{374DE290-123F-4565-9164-39C4925E467B}'
+  $regVal = (Get-ItemProperty -Path $regPath -Name $regGuid -ErrorAction SilentlyContinue).$regGuid
+  if (-not [string]::IsNullOrWhiteSpace([string]$regVal)) {
+    $outDir = [Environment]::ExpandEnvironmentVariables([string]$regVal).Trim()
+  }
+} catch {}
+
+if ([string]::IsNullOrWhiteSpace($outDir)) {
+  $userProfile = $env:USERPROFILE
+  if ([string]::IsNullOrWhiteSpace($userProfile)) {
+    $userProfile = [Environment]::GetFolderPath('UserProfile')
+  }
+  if (-not [string]::IsNullOrWhiteSpace($userProfile)) {
+    $outDir = Join-Path $userProfile 'Downloads'
+  }
+}
+
+if ([string]::IsNullOrWhiteSpace($outDir)) {
+  $outDir = Split-Path -Parent $batPath
+}
 if ([string]::IsNullOrWhiteSpace($outDir)) {
   $outDir = (Get-Location).Path
+}
+if (-not (Test-Path -LiteralPath $outDir -PathType Container)) {
+  New-Item -ItemType Directory -Path $outDir -Force | Out-Null
 }
 $exePath = Join-Path $outDir 'Folio.exe'
 
@@ -82,13 +107,25 @@ try {
     throw "csc.exe failed with exit code $compileExit"
   }
 
+  $copied = $false
   try {
     Copy-Item -LiteralPath $tmpExe -Destination $targetExe -Force
+    $copied = $true
   } catch {
-    $fallbackExe = Join-Path $outDir 'Folio-new.exe'
-    Copy-Item -LiteralPath $tmpExe -Destination $fallbackExe -Force
-    $targetExe = $fallbackExe
-    Write-Host 'Folio.exe is currently running — saved updated build to Folio-new.exe.' -ForegroundColor Yellow
+    for ($n = 1; $n -le 20; $n++) {
+      $suffix = if ($n -eq 1) { 'Folio-new.exe' } else { "Folio-new-$n.exe" }
+      $fallbackExe = Join-Path $outDir $suffix
+      try {
+        Copy-Item -LiteralPath $tmpExe -Destination $fallbackExe -Force
+        $targetExe = $fallbackExe
+        $copied = $true
+        Write-Host "Folio.exe is currently running — saved updated build to $suffix." -ForegroundColor Yellow
+        break
+      } catch {}
+    }
+  }
+  if (-not $copied) {
+    throw "Could not write Folio.exe to $outDir"
   }
 
   try { Start-Process -FilePath 'ie4uinit.exe' -ArgumentList '-show' -WindowStyle Hidden -ErrorAction SilentlyContinue } catch {}

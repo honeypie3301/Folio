@@ -65,6 +65,69 @@ namespace FolioDesktop
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
 
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        private static extern bool IsIconic(IntPtr hWnd);
+
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GetCurrentProcess();
+
+        [DllImport("kernel32.dll")]
+        private static extern uint GetCurrentProcessId();
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr hObject);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetProcessWorkingSetSizeEx(
+            IntPtr hProcess,
+            IntPtr dwMinimumWorkingSetSize,
+            IntPtr dwMaximumWorkingSetSize,
+            uint Flags
+        );
+
+        [DllImport("psapi.dll", SetLastError = true)]
+        private static extern bool EmptyWorkingSet(IntPtr hProcess);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+
+        [DllImport("kernel32.dll", EntryPoint = "Process32FirstW", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool Process32FirstW(IntPtr hSnapshot, ref PROCESSENTRY32 lppe);
+
+        [DllImport("kernel32.dll", EntryPoint = "Process32NextW", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool Process32NextW(IntPtr hSnapshot, ref PROCESSENTRY32 lppe);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct PROCESSENTRY32
+        {
+            public uint dwSize;
+            public uint cntUsage;
+            public uint th32ProcessID;
+            public UIntPtr th32DefaultHeapID;
+            public uint th32ModuleID;
+            public uint cntThreads;
+            public uint th32ParentProcessID;
+            public int pcPriClassBase;
+            public uint dwFlags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+            public string szExeFile;
+        }
+
+        private const uint TH32CS_SNAPPROCESS = 0x00000002u;
+        private const uint PROCESS_QUERY_INFORMATION = 0x0400u;
+        private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000u;
+        private const uint PROCESS_SET_QUOTA = 0x0100u;
+        private const uint PROCESS_VM_READ = 0x0010u;
+        private const uint QUOTA_LIMITS_HARDWS_MAX_DISABLE = 0x00000008u;
+        private const uint QUOTA_LIMITS_HARDWS_MIN_DISABLE = 0x00000002u;
+        private static volatile bool _memoryMonitorStop;
+
         private static void ApplyExeIconToWindow(IntPtr hwnd)
         {
             if (hwnd == IntPtr.Zero) return;
@@ -114,6 +177,181 @@ namespace FolioDesktop
                     }, IntPtr.Zero);
                     if (applied && attempt >= 10) return;
                     Thread.Sleep(200);
+                }
+            }
+            catch { }
+        }
+
+        private static void TrimProcessHandle(IntPtr hProcess, bool clampSoftOneMb)
+        {
+            if (hProcess == IntPtr.Zero) return;
+            try
+            {
+                if (clampSoftOneMb)
+                {
+                    SetProcessWorkingSetSizeEx(
+                        hProcess,
+                        new IntPtr(262144),
+                        new IntPtr(1048576),
+                        QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE
+                    );
+                }
+                EmptyWorkingSet(hProcess);
+                SetProcessWorkingSetSizeEx(hProcess, new IntPtr(-1), new IntPtr(-1), 0);
+            }
+            catch { }
+        }
+
+        internal static void TrimSelfMemory()
+        {
+            try
+            {
+                GC.Collect(2, GCCollectionMode.Forced);
+                GC.WaitForPendingFinalizers();
+                GC.Collect(2, GCCollectionMode.Forced);
+                TrimProcessHandle(GetCurrentProcess(), true);
+            }
+            catch { }
+        }
+
+        private static HashSet<int> CollectProcessTreePids(int rootPid)
+        {
+            HashSet<int> result = new HashSet<int>();
+            result.Add(rootPid);
+            Dictionary<int, List<int>> children = new Dictionary<int, List<int>>();
+            IntPtr snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0u);
+            if (snap == IntPtr.Zero || snap == new IntPtr(-1))
+            {
+                return result;
+            }
+            try
+            {
+                PROCESSENTRY32 pe = new PROCESSENTRY32();
+                pe.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32));
+                if (Process32FirstW(snap, ref pe))
+                {
+                    do
+                    {
+                        int pid = (int)pe.th32ProcessID;
+                        int ppid = (int)pe.th32ParentProcessID;
+                        List<int> list;
+                        if (!children.TryGetValue(ppid, out list))
+                        {
+                            list = new List<int>(4);
+                            children[ppid] = list;
+                        }
+                        list.Add(pid);
+                    }
+                    while (Process32NextW(snap, ref pe));
+                }
+            }
+            catch { }
+            finally
+            {
+                CloseHandle(snap);
+            }
+
+            Queue<int> queue = new Queue<int>();
+            queue.Enqueue(rootPid);
+            while (queue.Count > 0)
+            {
+                int current = queue.Dequeue();
+                List<int> kids;
+                if (!children.TryGetValue(current, out kids)) continue;
+                for (int i = 0; i < kids.Count; i++)
+                {
+                    int kid = kids[i];
+                    if (result.Add(kid))
+                    {
+                        queue.Enqueue(kid);
+                    }
+                }
+            }
+            return result;
+        }
+
+        private static bool IsFolioFocused(HashSet<int> treePids, uint selfPid)
+        {
+            IntPtr fg = GetForegroundWindow();
+            if (fg == IntPtr.Zero || IsIconic(fg)) return false;
+            uint fgPid;
+            GetWindowThreadProcessId(fg, out fgPid);
+            if (fgPid == 0) return false;
+            return fgPid == selfPid || treePids.Contains((int)fgPid);
+        }
+
+        private static void TrimProcessTree(HashSet<int> treePids)
+        {
+            TrimSelfMemory();
+            foreach (int pid in treePids)
+            {
+                IntPtr hProc = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_SET_QUOTA | PROCESS_VM_READ, false, (uint)pid);
+                if (hProc == IntPtr.Zero)
+                {
+                    hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA, false, (uint)pid);
+                }
+                if (hProc != IntPtr.Zero)
+                {
+                    try
+                    {
+                        TrimProcessHandle(hProc, true);
+                    }
+                    finally
+                    {
+                        CloseHandle(hProc);
+                    }
+                }
+            }
+        }
+
+        private static void MemoryWatchLoop(Process browserProc)
+        {
+            try
+            {
+                uint selfPid = GetCurrentProcessId();
+                int rootPid = browserProc.Id;
+                int unfocusedMs = 0;
+                int sinceLastTrimMs = 0;
+                int refreshTreeMs = 0;
+                HashSet<int> treePids = CollectProcessTreePids(rootPid);
+
+                while (!_memoryMonitorStop && _running && !browserProc.HasExited)
+                {
+                    Thread.Sleep(500);
+                    if (_memoryMonitorStop || !_running || browserProc.HasExited) break;
+
+                    refreshTreeMs += 500;
+                    if (refreshTreeMs >= 3000)
+                    {
+                        treePids = CollectProcessTreePids(rootPid);
+                        refreshTreeMs = 0;
+                    }
+
+                    if (IsFolioFocused(treePids, selfPid))
+                    {
+                        unfocusedMs = 0;
+                        sinceLastTrimMs = 0;
+                    }
+                    else
+                    {
+                        unfocusedMs += 500;
+                        if (unfocusedMs == 1500)
+                        {
+                            treePids = CollectProcessTreePids(rootPid);
+                            TrimProcessTree(treePids);
+                            sinceLastTrimMs = 0;
+                        }
+                        else if (unfocusedMs > 1500)
+                        {
+                            sinceLastTrimMs += 500;
+                            if (sinceLastTrimMs >= 5000)
+                            {
+                                treePids = CollectProcessTreePids(rootPid);
+                                TrimProcessTree(treePids);
+                                sinceLastTrimMs = 0;
+                            }
+                        }
+                    }
                 }
             }
             catch { }
@@ -184,7 +422,14 @@ namespace FolioDesktop
                     ProcessStartInfo psi = new ProcessStartInfo();
                     psi.FileName = browser.Path;
                     psi.Arguments = string.Format(
-                        "--app={0} --user-data-dir=\"{1}\" --no-first-run --no-default-browser-check --window-size=1280,860 --disable-features=TranslateUI --disable-extensions --disable-background-networking --disable-sync --disable-component-update --disable-default-apps --no-report-upload",
+                        "--app={0} --user-data-dir=\"{1}\" --no-first-run --no-default-browser-check --window-size=1280,860 " +
+                        "--disable-gpu --enable-low-end-device-mode --renderer-process-limit=1 --process-per-site " +
+                        "--aggressive-cache-discard --disk-cache-size=1 --media-cache-size=1 " +
+                        "--disable-extensions --disable-plugins --disable-background-networking --disable-sync " +
+                        "--disable-component-update --disable-default-apps --no-report-upload --no-pings " +
+                        "--disable-breakpad --disable-crash-reporter --disable-domain-reliability --disable-speech-api " +
+                        "--js-flags=\"--optimize-for-size --max-old-space-size=128\" " +
+                        "--disable-features=TranslateUI,OptimizationHints,MediaRouter,DialMediaRouteProvider,SpareRendererForSitePerProcess,BackForwardCache,Prerender2,InterestFeedContentSuggestions,msEdgeSidebarV2,msHubSearch,msEdgeShoppingAssist,msCollections,msEdgeWorkspaces,msImplicitSignin,msEdgeMiniMenu",
                         _appUrl,
                         _tempProfileDir);
                     psi.UseShellExecute = false;
@@ -193,6 +438,7 @@ namespace FolioDesktop
                     Process proc = Process.Start(psi);
                     if (proc != null)
                     {
+                        _memoryMonitorStop = false;
                         Thread iconThread = new Thread(delegate()
                         {
                             ApplyIconToBrowserWindow(proc);
@@ -200,7 +446,15 @@ namespace FolioDesktop
                         iconThread.IsBackground = true;
                         iconThread.Start();
 
+                        Thread memoryThread = new Thread(delegate()
+                        {
+                            MemoryWatchLoop(proc);
+                        });
+                        memoryThread.IsBackground = true;
+                        memoryThread.Start();
+
                         proc.WaitForExit();
+                        _memoryMonitorStop = true;
                         TimeSpan elapsed = DateTime.UtcNow - started;
                         if (elapsed.TotalMilliseconds >= 2500)
                         {
@@ -391,6 +645,8 @@ namespace FolioDesktop
                         }
                         string json = BuildSessionsJson();
                         SendText(stream, 200, "OK", "application/json; charset=utf-8", json, "no-store", clientAcceptsGzip);
+                        json = null;
+                        TrimSelfMemory();
                         return;
                     }
 
@@ -580,12 +836,47 @@ namespace FolioDesktop
             }
         }
 
+        private static bool ContainsJsonFieldValue(string line, string field, string value, int maxLen)
+        {
+            if (string.IsNullOrEmpty(line)) return false;
+            int limit = maxLen < line.Length ? maxLen : line.Length;
+            string compact = "\"" + field + "\":\"" + value + "\"";
+            if (line.IndexOf(compact, 0, limit, StringComparison.Ordinal) >= 0) return true;
+            string spaced = "\"" + field + "\": \"" + value + "\"";
+            if (line.IndexOf(spaced, 0, limit, StringComparison.Ordinal) >= 0) return true;
+            return false;
+        }
+
+        private static bool IsToolOrSystemEnvelope(string line, int envelopeLimit)
+        {
+            if (ContainsJsonFieldValue(line, "type", "message", envelopeLimit) ||
+                ContainsJsonFieldValue(line, "type", "input_message", envelopeLimit) ||
+                ContainsJsonFieldValue(line, "type", "output_message", envelopeLimit) ||
+                ContainsJsonFieldValue(line, "record_type", "message", envelopeLimit))
+            {
+                return false;
+            }
+
+            return ContainsJsonFieldValue(line, "type", "function_call", envelopeLimit) ||
+                   ContainsJsonFieldValue(line, "type", "function_call_output", envelopeLimit) ||
+                   ContainsJsonFieldValue(line, "type", "custom_tool_call", envelopeLimit) ||
+                   ContainsJsonFieldValue(line, "type", "custom_tool_call_output", envelopeLimit) ||
+                   ContainsJsonFieldValue(line, "type", "local_shell_call", envelopeLimit) ||
+                   ContainsJsonFieldValue(line, "type", "local_shell_call_output", envelopeLimit) ||
+                   ContainsJsonFieldValue(line, "type", "reasoning", envelopeLimit) ||
+                   ContainsJsonFieldValue(line, "type", "token_count", envelopeLimit) ||
+                   ContainsJsonFieldValue(line, "type", "ghost_snapshot", envelopeLimit);
+        }
+
         private static string ReadFilteredSessionContent(string path)
         {
             StringBuilder kept = new StringBuilder(4096);
+            List<string> eventLines = new List<string>(32);
             List<string> fallbackLines = null;
-            bool hasEventTurns = false;
-            bool checkedFirstLine = false;
+            bool hasTypelessMeta = false;
+            bool hasEventUser = false;
+            bool hasEventAssistant = false;
+            int nonEmptyJsonLines = 0;
 
             using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 65536))
             using (StreamReader sr = new StreamReader(fs, Encoding.UTF8, true, 65536))
@@ -594,17 +885,9 @@ namespace FolioDesktop
                 while ((line = sr.ReadLine()) != null)
                 {
                     if (line.Length == 0) continue;
-
-                    if (!checkedFirstLine)
-                    {
-                        checkedFirstLine = true;
-                        if (line.IndexOf("\"type\"", StringComparison.Ordinal) < 0 &&
-                            line.IndexOf("\"id\"", StringComparison.Ordinal) >= 0)
-                        {
-                            kept.AppendLine(line);
-                            continue;
-                        }
-                    }
+                    string trimmedStart = line.TrimStart();
+                    if (trimmedStart.Length == 0 || trimmedStart[0] != '{') continue;
+                    nonEmptyJsonLines++;
 
                     if (line.IndexOf("\"session_meta\"", StringComparison.Ordinal) >= 0)
                     {
@@ -612,61 +895,119 @@ namespace FolioDesktop
                         continue;
                     }
 
+                    if (!hasTypelessMeta &&
+                        line.IndexOf("\"type\"", StringComparison.Ordinal) < 0 &&
+                        line.IndexOf("\"id\"", StringComparison.Ordinal) >= 0 &&
+                        line.IndexOf("\"role\"", StringComparison.Ordinal) < 0 &&
+                        line.IndexOf("\"content\"", StringComparison.Ordinal) < 0 &&
+                        !ContainsJsonFieldValue(line, "record_type", "message", line.Length))
+                    {
+                        hasTypelessMeta = true;
+                        kept.AppendLine(line);
+                        continue;
+                    }
+
+                    bool hasUserToken =
+                        line.IndexOf("\"UserMessage\"", StringComparison.Ordinal) >= 0 ||
+                        line.IndexOf("\"user_message\"", StringComparison.Ordinal) >= 0;
+                    bool hasAssistantToken =
+                        line.IndexOf("\"AgentMessage\"", StringComparison.Ordinal) >= 0 ||
+                        line.IndexOf("\"agent_message\"", StringComparison.Ordinal) >= 0 ||
+                        line.IndexOf("\"assistant_message\"", StringComparison.Ordinal) >= 0;
+
                     if (line.IndexOf("\"event_msg\"", StringComparison.Ordinal) >= 0)
                     {
-                        if (line.IndexOf("\"UserMessage\"", StringComparison.Ordinal) >= 0 ||
-                            line.IndexOf("\"AgentMessage\"", StringComparison.Ordinal) >= 0 ||
-                            line.IndexOf("\"user_message\"", StringComparison.Ordinal) >= 0 ||
-                            line.IndexOf("\"agent_message\"", StringComparison.Ordinal) >= 0)
+                        if (hasUserToken || hasAssistantToken)
                         {
-                            hasEventTurns = true;
-                            kept.AppendLine(line);
+                            if (hasUserToken) hasEventUser = true;
+                            if (hasAssistantToken) hasEventAssistant = true;
+                            eventLines.Add(line);
                         }
                         continue;
                     }
 
-                    if (hasEventTurns)
+                    if (ContainsJsonFieldValue(line, "type", "item.completed", line.Length) &&
+                        (hasUserToken || hasAssistantToken))
                     {
+                        if (hasUserToken) hasEventUser = true;
+                        if (hasAssistantToken) hasEventAssistant = true;
+                        eventLines.Add(line);
                         continue;
                     }
 
-                    bool isCandidateMessage =
-                        (line.IndexOf("\"type\":\"response_item\"", StringComparison.Ordinal) >= 0 ||
-                         line.IndexOf("\"type\": \"response_item\"", StringComparison.Ordinal) >= 0 ||
-                         line.IndexOf("\"type\":\"message\"", StringComparison.Ordinal) >= 0 ||
-                         line.IndexOf("\"type\": \"message\"", StringComparison.Ordinal) >= 0) &&
-                        (line.IndexOf("\"role\":\"user\"", StringComparison.Ordinal) >= 0 ||
-                         line.IndexOf("\"role\": \"user\"", StringComparison.Ordinal) >= 0 ||
-                         line.IndexOf("\"role\":\"assistant\"", StringComparison.Ordinal) >= 0 ||
-                         line.IndexOf("\"role\": \"assistant\"", StringComparison.Ordinal) >= 0);
+                    int contentIdx = line.IndexOf("\"content\"", StringComparison.Ordinal);
+                    int envelopeLimit = contentIdx > 0 ? contentIdx : line.Length;
 
-                    if (isCandidateMessage)
+                    if ((ContainsJsonFieldValue(line, "type", "user_message", envelopeLimit) ||
+                         ContainsJsonFieldValue(line, "type", "UserMessage", envelopeLimit) ||
+                         ContainsJsonFieldValue(line, "type", "agent_message", envelopeLimit) ||
+                         ContainsJsonFieldValue(line, "type", "AgentMessage", envelopeLimit) ||
+                         ContainsJsonFieldValue(line, "type", "assistant_message", envelopeLimit)) &&
+                        !IsToolOrSystemEnvelope(line, envelopeLimit))
                     {
-                        bool isToolOrReasoning =
-                            line.IndexOf("\"type\":\"function_call\"", StringComparison.Ordinal) >= 0 ||
-                            line.IndexOf("\"type\": \"function_call\"", StringComparison.Ordinal) >= 0 ||
-                            line.IndexOf("\"type\":\"function_call_output\"", StringComparison.Ordinal) >= 0 ||
-                            line.IndexOf("\"type\": \"function_call_output\"", StringComparison.Ordinal) >= 0 ||
-                            line.IndexOf("\"type\":\"custom_tool_call\"", StringComparison.Ordinal) >= 0 ||
-                            line.IndexOf("\"type\": \"custom_tool_call\"", StringComparison.Ordinal) >= 0 ||
-                            line.IndexOf("\"type\":\"reasoning\"", StringComparison.Ordinal) >= 0 ||
-                            line.IndexOf("\"type\": \"reasoning\"", StringComparison.Ordinal) >= 0;
+                        if (hasUserToken) hasEventUser = true;
+                        if (hasAssistantToken) hasEventAssistant = true;
+                        eventLines.Add(line);
+                        continue;
+                    }
 
-                        if (!isToolOrReasoning)
-                        {
-                            if (fallbackLines == null) fallbackLines = new List<string>(32);
-                            fallbackLines.Add(line);
-                        }
+                    bool hasMessageRole =
+                        ContainsJsonFieldValue(line, "role", "user", line.Length) ||
+                        ContainsJsonFieldValue(line, "role", "assistant", line.Length);
+                    bool hasMessageType =
+                        ContainsJsonFieldValue(line, "type", "input_message", envelopeLimit) ||
+                        ContainsJsonFieldValue(line, "type", "output_message", envelopeLimit) ||
+                        ContainsJsonFieldValue(line, "type", "message", envelopeLimit) ||
+                        ContainsJsonFieldValue(line, "record_type", "message", envelopeLimit);
+
+                    if ((hasMessageRole || hasMessageType) && !IsToolOrSystemEnvelope(line, envelopeLimit))
+                    {
+                        if (fallbackLines == null) fallbackLines = new List<string>(32);
+                        fallbackLines.Add(line);
                     }
                 }
             }
 
-            if (!hasEventTurns && fallbackLines != null)
+            for (int i = 0; i < eventLines.Count; i++)
+            {
+                kept.AppendLine(eventLines[i]);
+            }
+
+            if ((!(hasEventUser && hasEventAssistant) || eventLines.Count == 0) && fallbackLines != null)
             {
                 for (int i = 0; i < fallbackLines.Count; i++)
                 {
                     kept.AppendLine(fallbackLines[i]);
                 }
+            }
+
+            // Safety fallback: never drop non-empty small/medium legacy JSONL files if prefilter matched nothing.
+            if (kept.Length == 0 && nonEmptyJsonLines > 0)
+            {
+                try
+                {
+                    FileInfo fi = new FileInfo(path);
+                    if (fi.Exists && fi.Length <= 2 * 1024 * 1024)
+                    {
+                        using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 65536))
+                        using (StreamReader sr = new StreamReader(fs, Encoding.UTF8, true, 65536))
+                        {
+                            string line;
+                            while ((line = sr.ReadLine()) != null)
+                            {
+                                if (line.Length == 0 || line.Length > 131072) continue;
+                                if (line.IndexOf("\"function_call_output\"", StringComparison.Ordinal) >= 0 ||
+                                    line.IndexOf("\"encrypted_content\"", StringComparison.Ordinal) >= 0 ||
+                                    line.IndexOf("\"token_count\"", StringComparison.Ordinal) >= 0)
+                                {
+                                    continue;
+                                }
+                                kept.AppendLine(line);
+                            }
+                        }
+                    }
+                }
+                catch { }
             }
 
             return kept.ToString();
@@ -679,18 +1020,54 @@ namespace FolioDesktop
             public string Content;
         }
 
+        private static string ResolveUserProfileDir()
+        {
+            string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (!string.IsNullOrWhiteSpace(userProfile))
+            {
+                return userProfile;
+            }
+            string envProfile = Environment.GetEnvironmentVariable("USERPROFILE");
+            if (!string.IsNullOrWhiteSpace(envProfile))
+            {
+                return envProfile;
+            }
+            string homeDrive = Environment.GetEnvironmentVariable("HOMEDRIVE") ?? "";
+            string homePath = Environment.GetEnvironmentVariable("HOMEPATH") ?? "";
+            return homeDrive + homePath;
+        }
+
         private static string BuildSessionsJson()
         {
             string codexHomeEnv = Environment.GetEnvironmentVariable("CODEX_HOME");
-            string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            string userProfile = ResolveUserProfileDir();
+            string defaultCodexRoot = string.IsNullOrWhiteSpace(userProfile)
+                ? ""
+                : Path.Combine(userProfile, ".codex");
             string codexRoot = !string.IsNullOrWhiteSpace(codexHomeEnv)
                 ? Path.GetFullPath(codexHomeEnv.Trim())
-                : Path.Combine(userProfile, ".codex");
-            string sessionsDir = Path.GetFullPath(Path.Combine(codexRoot, "sessions"));
-            string indexPath = Path.Combine(codexRoot, "session_index.jsonl");
+                : defaultCodexRoot;
+            string sessionsDir = string.IsNullOrWhiteSpace(codexRoot)
+                ? ""
+                : Path.GetFullPath(Path.Combine(codexRoot, "sessions"));
 
-            bool missingDir = !Directory.Exists(sessionsDir);
-            bool hasIndex = File.Exists(indexPath);
+            if (!string.IsNullOrWhiteSpace(defaultCodexRoot) &&
+                (string.IsNullOrWhiteSpace(sessionsDir) || !Directory.Exists(sessionsDir)))
+            {
+                string defaultSessions = Path.GetFullPath(Path.Combine(defaultCodexRoot, "sessions"));
+                if (Directory.Exists(defaultSessions))
+                {
+                    codexRoot = Path.GetFullPath(defaultCodexRoot);
+                    sessionsDir = defaultSessions;
+                }
+            }
+
+            string indexPath = string.IsNullOrWhiteSpace(codexRoot)
+                ? ""
+                : Path.Combine(codexRoot, "session_index.jsonl");
+
+            bool missingDir = string.IsNullOrWhiteSpace(sessionsDir) || !Directory.Exists(sessionsDir);
+            bool hasIndex = !string.IsNullOrWhiteSpace(indexPath) && File.Exists(indexPath);
             int skippedLocked = 0;
 
             List<ScannedFile> results = new List<ScannedFile>();
@@ -711,7 +1088,8 @@ namespace FolioDesktop
             if (!missingDir)
             {
                 List<string> jsonlPaths = new List<string>();
-                CollectJsonlFiles(sessionsDir, jsonlPaths);
+                HashSet<string> visitedDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                CollectJsonlFiles(sessionsDir, jsonlPaths, visitedDirs);
                 ScannedFile[] parallelResults = new ScannedFile[jsonlPaths.Count];
 
                 Parallel.For(0, jsonlPaths.Count, delegate(int i)
@@ -773,24 +1151,42 @@ namespace FolioDesktop
             return sb.ToString();
         }
 
-        private static void CollectJsonlFiles(string dir, List<string> outList)
+        private static void CollectJsonlFiles(string dir, List<string> outList, HashSet<string> visitedDirs)
         {
+            string canonical;
             try
             {
-                string[] files = Directory.GetFiles(dir, "*.jsonl");
+                canonical = Path.GetFullPath(dir);
+            }
+            catch
+            {
+                return;
+            }
+            if (!visitedDirs.Add(canonical))
+            {
+                return;
+            }
+
+            try
+            {
+                string[] files = Directory.GetFiles(canonical, "*.jsonl");
                 for (int i = 0; i < files.Length; i++)
                 {
-                    outList.Add(files[i]);
+                    string f = files[i];
+                    if (f.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase))
+                    {
+                        outList.Add(f);
+                    }
                 }
             }
             catch { }
 
             try
             {
-                string[] subdirs = Directory.GetDirectories(dir);
+                string[] subdirs = Directory.GetDirectories(canonical);
                 for (int i = 0; i < subdirs.Length; i++)
                 {
-                    CollectJsonlFiles(subdirs[i], outList);
+                    CollectJsonlFiles(subdirs[i], outList, visitedDirs);
                 }
             }
             catch { }
@@ -1398,6 +1794,18 @@ namespace FolioDesktop
                 Close();
             };
             Controls.Add(quitBtn);
+
+            Deactivate += delegate
+            {
+                Program.TrimSelfMemory();
+            };
+            Resize += delegate
+            {
+                if (WindowState == FormWindowState.Minimized)
+                {
+                    Program.TrimSelfMemory();
+                }
+            };
         }
 
         protected override void Dispose(bool disposing)

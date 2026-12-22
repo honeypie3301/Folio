@@ -345,3 +345,109 @@ test('parseCodexFiles isolates subagent files sharing a parent session_id', () =
   assert.equal(sub.id, 'child-subagent-id');
 });
 
+test('parseCodexFiles decodes early 2026/06/02 typeless metadata, record_type messages, and path timestamp fallback', () => {
+  const juneSession = [
+    JSON.stringify({ record_type: 'state' }),
+    JSON.stringify({
+      id: 'june-0602-sess',
+      instructions: null,
+      cwd: 'C:\\Users\\cocoy\\Documents\\GitHub\\Folio',
+    }),
+    JSON.stringify({
+      role: 'user',
+      content: [{ type: 'input_text', text: { value: 'Inspect June rollout format' } }],
+    }),
+    JSON.stringify({
+      record_type: 'message',
+      role: 'assistant',
+      content: { type: 'output_text', text: 'Decoded early rollout message.' },
+    }),
+  ].join('\n');
+
+  const partialEventSession = [
+    JSON.stringify({
+      type: 'session_meta',
+      timestamp: '2026-10-02T09:00:00Z',
+      payload: { id: 'partial-evt-1', cwd: 'C:\\dev\\oct' },
+    }),
+    JSON.stringify({
+      type: 'response_item',
+      timestamp: '2026-10-02T09:00:05Z',
+      payload: {
+        type: 'input_message',
+        content: [{ type: 'input_text', text: 'Keep user prompt alongside partial event_msg' }],
+      },
+    }),
+    JSON.stringify({
+      type: 'response_item',
+      timestamp: '2026-10-02T09:00:10Z',
+      payload: {
+        type: 'output_message',
+        content: [{ type: 'output_text', text: 'Both turns preserved.' }],
+      },
+    }),
+    JSON.stringify({
+      type: 'event_msg',
+      timestamp: '2026-10-02T09:00:10Z',
+      payload: {
+        type: 'agent_message',
+        message: 'Both turns preserved.',
+      },
+    }),
+  ].join('\n');
+
+  const execJsonSession = [
+    JSON.stringify({
+      type: 'item.completed',
+      item: { id: 'ex1', type: 'UserMessage', content: [{ type: 'text', text: 'Run exec json' }] },
+    }),
+    JSON.stringify({
+      type: 'assistant_message',
+      message: 'Exec completed cleanly.',
+    }),
+  ].join('\n');
+
+  const result = parseCodexFiles([
+    {
+      name: 'rollout-2026-06-02T11-20-00-june-0602-sess.jsonl',
+      relativePath: '2026/06/02/rollout-2026-06-02T11-20-00-june-0602-sess.jsonl',
+      content: juneSession,
+    },
+    {
+      name: 'rollout-2026-10-02T09-00-00-partial-evt-1.jsonl',
+      relativePath: '2026/10/02/rollout-2026-10-02T09-00-00-partial-evt-1.jsonl',
+      content: partialEventSession,
+    },
+    {
+      name: 'rollout-2026-06-02T14-05-00-aaaa1111-2222-3333-4444-555566667777.jsonl',
+      relativePath: '2026/06/02/rollout-2026-06-02T14-05-00-aaaa1111-2222-3333-4444-555566667777.jsonl',
+      content: execJsonSession,
+    },
+  ]);
+
+  assert.equal(result.sessions.length, 3);
+
+  const june = result.sessions.find((s) => s.id === 'june-0602-sess');
+  assert.ok(june);
+  assert.equal(june.title, 'Inspect June rollout format');
+  assert.equal(june.messages.length, 2);
+  assert.equal(june.messages[1].text, 'Decoded early rollout message.');
+  assert.ok(june.lastTimestampMs > 0);
+  assert.ok(june.lastTimestamp.startsWith('2026-06-02T11:20:00'));
+
+  const partial = result.sessions.find((s) => s.id === 'partial-evt-1');
+  assert.ok(partial);
+  assert.equal(partial.messages.length, 2);
+  assert.equal(partial.messages[0].role, 'user');
+  assert.equal(partial.messages[0].text, 'Keep user prompt alongside partial event_msg');
+  assert.equal(partial.messages[1].role, 'assistant');
+  assert.equal(partial.messages[1].text, 'Both turns preserved.');
+
+  const execSess = result.sessions.find((s) => s.id === 'aaaa1111-2222-3333-4444-555566667777');
+  assert.ok(execSess);
+  assert.equal(execSess.messages.length, 2);
+  assert.equal(execSess.messages[0].text, 'Run exec json');
+  assert.equal(execSess.messages[1].text, 'Exec completed cleanly.');
+});
+
+

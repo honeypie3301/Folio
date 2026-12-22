@@ -21,19 +21,46 @@ ROOT_BAT = ROOT / "codex_pdf.bat"
 GENERATED_BAT = ROOT / "src" / "generated" / "codex_pdf.bat"
 TARGETS = (ROOT_BAT, GENERATED_BAT)
 
+BOOTSTRAP_PS = "\n".join(
+    [
+        "$ErrorActionPreference = 'Stop'",
+        "$batPath = $env:SCRIPT_PATH",
+        "if (-not $batPath -or -not [System.IO.File]::Exists($batPath)) { throw 'Launcher script path was not found.' }",
+        "$raw = [System.IO.File]::ReadAllText($batPath, [System.Text.Encoding]::UTF8)",
+        "$sTag = '#__PS' + '_START__'",
+        "$eTag = '#__PS' + '_END__'",
+        "$sIdx = $raw.IndexOf($sTag, [System.StringComparison]::Ordinal)",
+        "$eIdx = $raw.IndexOf($eTag, [System.StringComparison]::Ordinal)",
+        "if ($sIdx -lt 0 -or $eIdx -le $sIdx) { throw 'Missing embedded PowerShell builder section.' }",
+        "$psBody = $raw.Substring($sIdx + $sTag.Length, $eIdx - ($sIdx + $sTag.Length)).Trim()",
+        "$tmpPs = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), 'folio-build-' + [Guid]::NewGuid().ToString('N') + '.ps1')",
+        "try {",
+        "  [System.IO.File]::WriteAllText($tmpPs, $psBody, (New-Object System.Text.UTF8Encoding($true)))",
+        "  & $tmpPs",
+        "  exit $LASTEXITCODE",
+        "} finally {",
+        "  if ([System.IO.File]::Exists($tmpPs)) { [System.IO.File]::Delete($tmpPs) }",
+        "}",
+    ]
+)
+
+BOOTSTRAP_B64 = base64.b64encode(BOOTSTRAP_PS.encode("utf-16-le")).decode("ascii")
+
 BAT_HEADER = "\r\n".join(
     [
         "@echo off",
-        "setlocal",
+        "setlocal EnableExtensions",
         "title Folio - Build Desktop App",
         'set "SCRIPT_PATH=%~f0"',
-        'powershell -NoProfile -ExecutionPolicy Bypass -Command "$c=[IO.File]::ReadAllText($env:SCRIPT_PATH,[Text.Encoding]::UTF8);$s=($c -split (\'#__PS\'+\'_START__\'),2)[1];$p=($s -split (\'#__PS\'+\'_END__\'),2)[0];Invoke-Expression $p"',
+        f"powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand {BOOTSTRAP_B64}",
         "if errorlevel 1 (",
         "  echo.",
         "  echo Build failed.",
+        '  if /i not "%~1"=="--no-pause" pause',
+        "  exit /b 1",
         ")",
-        "pause",
-        "exit /b",
+        'if /i not "%~1"=="--no-pause" pause',
+        "exit /b 0",
         "REM ================== EMBEDDED PAYLOAD ==================",
         "#__PS_START__",
     ]
@@ -152,9 +179,12 @@ def verify_blob(blob: bytes, expected_ps: str, expected_cs: bytes) -> None:
     if embedded_ico != ICO_PATH.read_bytes():
         raise AssertionError("Embedded folio.ico does not match public/favicon.ico")
 
-    max_len = max(len(line) for line in blob.splitlines())
-    if max_len > 1000:
-        raise AssertionError(f"Generated .bat line too long ({max_len} bytes)")
+    for line in blob.splitlines():
+        if line.startswith(b"powershell ") and b"-EncodedCommand " in line:
+            if len(line) > 4096:
+                raise AssertionError(f"Generated .bat header command too long ({len(line)} bytes)")
+        elif len(line) > 1000:
+            raise AssertionError(f"Generated .bat line too long ({len(line)} bytes)")
 
 
 def main() -> int:

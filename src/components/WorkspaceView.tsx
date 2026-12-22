@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type DragEvent,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import {
@@ -30,10 +31,12 @@ import {
   type RawSessionFile,
   sanitizeFilename,
 } from '../codexParser';
+import { copyTextToClipboard } from '../contextMenuLayout';
 import { formatSessionHtml } from '../htmlExport';
 import transcriptPdfCss from '../shared/transcriptPdf.css?raw';
 import { saveBlobWithPicker, saveTextFileWithPicker } from '../windowsLauncher';
 import { createZipArchive } from '../zip';
+import { ContextMenu, type ContextMenuEntry } from './ContextMenu';
 import { SharpCheckbox, SharpSelect, type SharpSelectOption } from './Controls';
 import { TranscriptDocument } from './TranscriptDocument';
 
@@ -191,6 +194,29 @@ function countQueryHits(entry: SessionSearchEntry | undefined, lowerQuery: strin
   return hits;
 }
 
+interface WorkspaceMenuState {
+  x: number;
+  y: number;
+  entries: ContextMenuEntry[];
+}
+
+function setReactInputValue(
+  input: HTMLInputElement,
+  nextValue: string,
+  caretStart: number,
+  caretEnd: number,
+) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+  if (setter) {
+    setter.call(input, nextValue);
+  } else {
+    input.value = nextValue;
+  }
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  input.focus();
+  input.setSelectionRange(caretStart, caretEnd);
+}
+
 export function WorkspaceView({
   workspace,
   activeSessionId,
@@ -226,6 +252,7 @@ export function WorkspaceView({
   const [notice, setNotice] = useState<string | null>(null);
   const [statusExpanded, setStatusExpanded] = useState(true);
   const [sidebarWidth, setSidebarWidth] = useState(320);
+  const [contextMenu, setContextMenu] = useState<WorkspaceMenuState | null>(null);
 
   const dragDepthRef = useRef(0);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -265,9 +292,11 @@ export function WorkspaceView({
     });
   }, [workspace]);
 
+  const hasSearchQuery = deferredSearchQuery.trim().length > 0;
+
   const searchIndex = useMemo(() => {
     const index = new Map<string, SessionSearchEntry>();
-    if (!workspace) return index;
+    if (!workspace || !hasSearchQuery) return index;
     for (const session of workspace.sessions) {
       const msgLowers: string[] = [];
       for (const msg of session.messages) {
@@ -281,7 +310,7 @@ export function WorkspaceView({
       });
     }
     return index;
-  }, [workspace]);
+  }, [workspace, hasSearchQuery]);
 
   const filteredSessions = useMemo(() => {
     if (!workspace) return [];
@@ -577,9 +606,263 @@ export function WorkspaceView({
     }
   };
 
+  const handleSessionContextMenu = (
+    e: ReactMouseEvent<HTMLDivElement>,
+    session: CodexSession,
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const isActive = activeSession?.id === session.id;
+    const isSelected = selectedIds.has(session.id);
+
+    const entries: ContextMenuEntry[] = [];
+    if (!isActive) {
+      entries.push({
+        id: 'open-session',
+        label: 'Open Chat',
+        onSelect: () => onSelectSession(session.id),
+      });
+    }
+    entries.push({
+      id: 'toggle-select',
+      label: isSelected ? 'Deselect from Batch' : 'Select for Batch',
+      onSelect: () => toggleSessionSelected(session.id, !isSelected),
+    });
+    entries.push({ type: 'separator', id: 'sep-row-1' });
+    if (isActive) {
+      entries.push({
+        id: 'export-pdf-row',
+        label: 'Export PDF',
+        hint: 'Ctrl+P',
+        onSelect: onExportPdf,
+      });
+    }
+    entries.push({
+      id: 'export-md-row',
+      label: 'Export Markdown',
+      onSelect: () => {
+        const content = formatSessionMarkdown(session);
+        const baseName = sanitizeFilename(session.title);
+        void saveTextFileWithPicker(
+          `${baseName}.md`,
+          content,
+          'text/markdown',
+          'Markdown Document',
+          '.md',
+        ).then((res) => {
+          if (res === 'saved') showNotice(`Saved ${baseName}.md`);
+        });
+      },
+    });
+    entries.push({ type: 'separator', id: 'sep-row-2' });
+    entries.push({
+      id: 'copy-session-id',
+      label: 'Copy Session ID',
+      onSelect: () => {
+        void copyTextToClipboard(session.id).then((ok) => {
+          if (ok) showNotice('Copied session ID');
+        });
+      },
+    });
+    if (session.cwd) {
+      entries.push({
+        id: 'copy-cwd',
+        label: 'Copy Workspace Path',
+        onSelect: () => {
+          void copyTextToClipboard(session.cwd).then((ok) => {
+            if (ok) showNotice('Copied workspace path');
+          });
+        },
+      });
+    }
+
+    setContextMenu({ x: e.clientX, y: e.clientY, entries });
+  };
+
+  const handleWorkspaceContextMenu = (e: ReactMouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+
+    const target = e.target;
+    if (target instanceof HTMLInputElement) {
+      const selStart = target.selectionStart ?? target.value.length;
+      const selEnd = target.selectionEnd ?? target.value.length;
+      const selected = target.value.slice(selStart, selEnd);
+      const hasSel = selected.length > 0;
+
+      const entries: ContextMenuEntry[] = [
+        {
+          id: 'input-cut',
+          label: 'Cut',
+          hint: 'Ctrl+X',
+          disabled: !hasSel,
+          onSelect: () => {
+            void copyTextToClipboard(selected).then((ok) => {
+              if (!ok) return;
+              const next = target.value.slice(0, selStart) + target.value.slice(selEnd);
+              setReactInputValue(target, next, selStart, selStart);
+            });
+          },
+        },
+        {
+          id: 'input-copy',
+          label: 'Copy',
+          hint: 'Ctrl+C',
+          disabled: !hasSel,
+          onSelect: () => {
+            void copyTextToClipboard(selected);
+          },
+        },
+        {
+          id: 'input-paste',
+          label: 'Paste',
+          hint: 'Ctrl+V',
+          onSelect: () => {
+            if (!navigator.clipboard?.readText) {
+              showNotice('Clipboard paste unavailable — press Ctrl+V');
+              return;
+            }
+            void navigator.clipboard.readText().then(
+              (clip) => {
+                const next = target.value.slice(0, selStart) + clip + target.value.slice(selEnd);
+                const caret = selStart + clip.length;
+                setReactInputValue(target, next, caret, caret);
+              },
+              () => {
+                showNotice('Clipboard paste blocked — press Ctrl+V');
+              },
+            );
+          },
+        },
+        { type: 'separator', id: 'sep-input' },
+        {
+          id: 'input-select-all',
+          label: 'Select All',
+          hint: 'Ctrl+A',
+          disabled: target.value.length === 0,
+          onSelect: () => {
+            target.focus();
+            target.select();
+          },
+        },
+        {
+          id: 'input-clear',
+          label: 'Clear',
+          disabled: target.value.length === 0,
+          onSelect: () => {
+            setReactInputValue(target, '', 0, 0);
+          },
+        },
+      ];
+
+      setContextMenu({ x: e.clientX, y: e.clientY, entries });
+      return;
+    }
+
+    const selectionText = window.getSelection()?.toString() ?? '';
+    const entries: ContextMenuEntry[] = [];
+
+    if (selectionText.trim().length > 0) {
+      entries.push({
+        id: 'copy-selection',
+        label: 'Copy',
+        hint: 'Ctrl+C',
+        onSelect: () => {
+          void copyTextToClipboard(selectionText).then((ok) => {
+            if (ok) showNotice('Copied selection');
+          });
+        },
+      });
+      entries.push({ type: 'separator', id: 'sep-copy' });
+    }
+
+    if (activeSession) {
+      entries.push({
+        id: 'select-transcript',
+        label: 'Select Transcript',
+        onSelect: () => {
+          const article = previewScrollRef.current?.querySelector('article');
+          if (!article) return;
+          const range = document.createRange();
+          range.selectNodeContents(article);
+          const sel = window.getSelection();
+          sel?.removeAllRanges();
+          sel?.addRange(range);
+        },
+      });
+      entries.push({
+        id: 'ctx-export-pdf',
+        label: 'Export PDF',
+        hint: 'Ctrl+P',
+        onSelect: onExportPdf,
+      });
+      entries.push({
+        id: 'ctx-export-md',
+        label: 'Export Markdown',
+        onSelect: () => {
+          void handleExportMarkdown();
+        },
+      });
+      entries.push({ type: 'separator', id: 'sep-view' });
+      entries.push({
+        id: 'ctx-toggle-tone',
+        label: previewTone === 'paper' ? 'Switch to Dark View' : 'Switch to PDF Preview',
+        onSelect: () => onChangePreviewTone(previewTone === 'paper' ? 'dark' : 'paper'),
+      });
+      entries.push({
+        id: 'ctx-size-letter',
+        label: 'Page Size: US Letter',
+        checked: pageSize === 'letter',
+        onSelect: () => onChangePageSize('letter'),
+      });
+      entries.push({
+        id: 'ctx-size-a4',
+        label: 'Page Size: A4',
+        checked: pageSize === 'a4',
+        onSelect: () => onChangePageSize('a4'),
+      });
+      entries.push({ type: 'separator', id: 'sep-subagents' });
+    }
+
+    entries.push({
+      id: 'ctx-hide-subagents',
+      label: 'Hide Subagents',
+      checked: hideSubagents,
+      onSelect: onToggleHideSubagents,
+    });
+    entries.push({ type: 'separator', id: 'sep-source' });
+
+    if (isDesktop && onRefreshDesktop) {
+      entries.push({
+        id: 'ctx-refresh',
+        label: 'Refresh Sessions',
+        onSelect: onRefreshDesktop,
+      });
+    } else {
+      entries.push({
+        id: 'ctx-demo',
+        label: 'Load Demo Chat',
+        onSelect: onLoadDemo,
+      });
+    }
+
+    entries.push({
+      id: 'ctx-browse-folder',
+      label: 'Browse Folder...',
+      onSelect: () => folderInputRef.current?.click(),
+    });
+    entries.push({
+      id: 'ctx-import-jsonl',
+      label: 'Import .jsonl...',
+      onSelect: () => fileInputRef.current?.click(),
+    });
+
+    setContextMenu({ x: e.clientX, y: e.clientY, entries });
+  };
+
   return (
     <div
       className="no-print min-h-dvh md:h-dvh w-full bg-black text-white p-0 md:p-2 flex flex-col overflow-x-hidden"
+      onContextMenu={handleWorkspaceContextMenu}
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
@@ -839,6 +1122,7 @@ export function WorkspaceView({
                   return (
                     <div
                       key={session.id}
+                      onContextMenu={(e) => handleSessionContextMenu(e, session)}
                       className={`cv-row flex items-start gap-2.5 px-3 py-2.5 transition-colors ${
                         isActive
                           ? 'bg-neutral-900 text-white'
@@ -1150,6 +1434,15 @@ export function WorkspaceView({
           </button>
         </footer>
       </div>
+
+      {contextMenu ? (
+        <ContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          entries={contextMenu.entries}
+          onClose={() => setContextMenu(null)}
+        />
+      ) : null}
     </div>
   );
 }
